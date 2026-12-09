@@ -105,6 +105,18 @@ void main() {
       );
       expect(InnerTubeService.parseDurationText('invalid'), Duration.zero);
     });
+
+    test('extracts SAPISID and generates deterministic SAPISIDHASH header', () {
+      const cookie = 'HSID=abc; SAPISID=test_sapi_123/xyz; SID=def';
+      final sapi = InnerTubeService.extractSapisid(cookie);
+      expect(sapi, 'test_sapi_123/xyz');
+      final hash = InnerTubeService.buildSapisidHash(
+        sapi!,
+        timestampSec: 1700000000,
+      );
+      expect(hash, startsWith('SAPISIDHASH 1700000000_'));
+      expect(hash.length, 'SAPISIDHASH 1700000000_'.length + 40);
+    });
   });
 
   group('Models JSON serialization', () {

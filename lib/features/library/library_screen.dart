@@ -7,8 +7,10 @@ import '../../core/widgets/glass_card.dart';
 import '../../data/models/playlist.dart';
 import '../../data/models/track.dart';
 import '../../state/download_controller.dart';
+import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
+import '../auth/account_login_webview.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -63,47 +65,181 @@ class LibraryScreen extends ConsumerWidget {
             ),
           ),
 
-          if (lib.spotifyConnected)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              sliver: SliverToBoxAdapter(
-                child: GlassCard(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                  onTap: lib.isSyncingSpotify
-                      ? null
-                      : () async {
-                          final count = await ref
-                              .read(libraryControllerProvider.notifier)
-                              .syncSpotifyAccountPlaylists();
-                          if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Sinkron $count playlist Spotify selesai!'),
-                              ),
-                            );
-                          }
-                        },
-                  child: Row(
-                    children: [
-                      Icon(ReiconIcons.refresh, size: 16, color: c.spotifyGreen),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          lib.isSyncingSpotify
-                              ? 'Menyinkronkan playlist Spotify...'
-                              : 'Sync Playlist dari Akun Spotify (sp_dc)',
-                          style: AppTheme.bodyFont(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: c.inkPrimary,
-                          ),
-                        ),
+          // Quick Login / Sync Strip for Google (YT Music) & Spotify
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: GlassCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
                       ),
-                    ],
+                      borderRadius: 16,
+                      onTap: lib.isSyncingYtMusic
+                          ? null
+                          : () async {
+                              if (lib.ytMusicConnected) {
+                                final count = await ref
+                                    .read(libraryControllerProvider.notifier)
+                                    .syncYtMusicLibraryPlaylists();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Sinkron $count playlist YT Music selesai!',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              } else {
+                                final res = await AccountLoginWebView.open(
+                                  context,
+                                  mode: AccountLoginMode.googleYtMusic,
+                                );
+                                if (res?.cookieHeader != null) {
+                                  final ok = await ref
+                                      .read(libraryControllerProvider.notifier)
+                                      .saveYtMusicAuth(
+                                        cookie: res!.cookieHeader,
+                                        visitorData: res.visitorData,
+                                      );
+                                  if (ok) {
+                                    ref
+                                        .read(homeFeedControllerProvider.notifier)
+                                        .refresh();
+                                    final count = await ref
+                                        .read(libraryControllerProvider.notifier)
+                                        .syncYtMusicLibraryPlaylists();
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Google connected! ($count playlist YT Music tersinkron)',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                      child: Row(
+                        children: [
+                          Icon(
+                            lib.ytMusicConnected
+                                ? ReiconIcons.refresh
+                                : ReiconIcons.musicNote,
+                            size: 16,
+                            color: c.ytCoral,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              lib.isSyncingYtMusic
+                                  ? 'Syncing YT...'
+                                  : (lib.ytMusicConnected
+                                      ? 'Sync YT Music'
+                                      : 'Login Google'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.bodyFont(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: c.inkPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GlassCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      borderRadius: 16,
+                      onTap: lib.isSyncingSpotify
+                          ? null
+                          : () async {
+                              if (lib.spotifyConnected) {
+                                final count = await ref
+                                    .read(libraryControllerProvider.notifier)
+                                    .syncSpotifyAccountPlaylists();
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Sinkron $count playlist Spotify selesai!',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              } else {
+                                final res = await AccountLoginWebView.open(
+                                  context,
+                                  mode: AccountLoginMode.spotify,
+                                );
+                                if (res?.spDc != null) {
+                                  final ok = await ref
+                                      .read(libraryControllerProvider.notifier)
+                                      .saveSpotifySpDc(res!.spDc);
+                                  if (ok) {
+                                    final count = await ref
+                                        .read(libraryControllerProvider.notifier)
+                                        .syncSpotifyAccountPlaylists();
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            'Spotify connected! ($count playlist tersinkron)',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  }
+                                }
+                              }
+                            },
+                      child: Row(
+                        children: [
+                          Icon(
+                            lib.spotifyConnected
+                                ? ReiconIcons.refresh
+                                : ReiconIcons.vinyl,
+                            size: 16,
+                            color: c.spotifyGreen,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              lib.isSyncingSpotify
+                                  ? 'Syncing SP...'
+                                  : (lib.spotifyConnected
+                                      ? 'Sync Spotify'
+                                      : 'Login Spotify'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.bodyFont(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: c.inkPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
+          ),
 
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),

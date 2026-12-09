@@ -7,6 +7,9 @@ import '../models/track.dart';
 
 class LocalStorage {
   static const _keySpotifySpDc = 'spotify_sp_dc';
+  static const _keyYtMusicCookie = 'yt_music_cookie';
+  static const _keyYtMusicAccountName = 'yt_music_account_name';
+  static const _keyYtMusicVisitorData = 'yt_music_visitor_data';
   static const _keyPipedInstances = 'piped_instances';
   static const _keyLikedTracks = 'liked_tracks';
   static const _keyRecentTracks = 'recent_tracks';
@@ -26,6 +29,42 @@ class LocalStorage {
       await prefs.remove(_keySpotifySpDc);
     } else {
       await prefs.setString(_keySpotifySpDc, cookie.trim());
+    }
+  }
+
+  Future<String?> getYtMusicCookie() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyYtMusicCookie);
+  }
+
+  Future<String?> getYtMusicAccountName() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyYtMusicAccountName);
+  }
+
+  Future<String?> getYtMusicVisitorData() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keyYtMusicVisitorData);
+  }
+
+  Future<void> setYtMusicAuth({
+    String? cookie,
+    String? accountName,
+    String? visitorData,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (cookie == null || cookie.trim().isEmpty) {
+      await prefs.remove(_keyYtMusicCookie);
+      await prefs.remove(_keyYtMusicAccountName);
+      await prefs.remove(_keyYtMusicVisitorData);
+      return;
+    }
+    await prefs.setString(_keyYtMusicCookie, cookie.trim());
+    if (accountName != null && accountName.trim().isNotEmpty) {
+      await prefs.setString(_keyYtMusicAccountName, accountName.trim());
+    }
+    if (visitorData != null && visitorData.trim().isNotEmpty) {
+      await prefs.setString(_keyYtMusicVisitorData, visitorData.trim());
     }
   }
 

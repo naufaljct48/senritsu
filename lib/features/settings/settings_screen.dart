@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:reicons/reicons.dart';
@@ -8,10 +9,12 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/models/theme_settings.dart';
 import '../../state/download_controller.dart';
+import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../../state/providers.dart';
 import '../../state/theme_controller.dart';
+import '../auth/account_login_webview.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -260,7 +263,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 2. Music Sources & Local Cache
           Text(
-            'Music Sources & Cache',
+            'Accounts, Sources & Cache',
             style: AppTheme.displayFont(fontSize: 17, color: c.inkPrimary),
           ),
           const SizedBox(height: 10),
@@ -270,15 +273,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 ListTile(
                   contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.musicNote, color: c.ytCoral),
+                  title: const Text('YouTube Music (Google Login)'),
+                  subtitle: Text(
+                    lib.ytMusicConnected
+                        ? 'Connected (${lib.ytMusicAccountName ?? "Google Account"}) — personal feed & playlists aktif'
+                        : 'Tap untuk login Google langsung di app (feed & playlist YT Music)',
+                  ),
+                  trailing: lib.ytMusicConnected
+                      ? Icon(
+                          ReiconFilledIcons.checkCircle,
+                          color: c.accentSecondary,
+                          size: 20,
+                        )
+                      : const Icon(ReiconIcons.chevronRight, size: 18),
+                  onTap: () => _handleGoogleYtMusicAccount(context),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
                   leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
-                  title: const Text('Spotify Connection (sp_dc)'),
+                  title: const Text('Spotify Account (Auto Login)'),
                   subtitle: Text(
                     lib.spotifyConnected
                         ? 'Connected — search & personal playlists aktif'
-                        : 'Opsional — paste cookie sp_dc dari open.spotify.com',
+                        : 'Tap untuk login Spotify langsung (cookie sp_dc otomatis diambil)',
                   ),
-                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
-                  onTap: () => _showSpotifyCookieDialog(context),
+                  trailing: lib.spotifyConnected
+                      ? Icon(
+                          ReiconFilledIcons.checkCircle,
+                          color: c.spotifyGreen,
+                          size: 20,
+                        )
+                      : const Icon(ReiconIcons.chevronRight, size: 18),
+                  onTap: () => _handleSpotifyAccount(context),
                 ),
                 Divider(height: 1, color: c.cardBorder),
                 SwitchListTile(
@@ -449,6 +477,226 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _setThemeMode(ThemeMode mode) {
     HapticFeedback.selectionClick();
     ref.read(themeControllerProvider.notifier).setThemeMode(mode);
+  }
+
+  Future<void> _handleGoogleYtMusicAccount(BuildContext context) async {
+    final lib = ref.read(libraryControllerProvider);
+    if (!lib.ytMusicConnected) {
+      await _launchGoogleLoginFlow(context);
+      return;
+    }
+
+    final c = context.senritsu;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.pillBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(ReiconIcons.refresh, color: c.ytCoral),
+              title: const Text('Sync YT Music Playlists Sekarang'),
+              subtitle: const Text('Tarik Liked Music & playlist akun Google lo'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final count = await ref
+                    .read(libraryControllerProvider.notifier)
+                    .syncYtMusicLibraryPlaylists();
+                await ref.read(homeFeedControllerProvider.notifier).refresh();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Sinkron $count playlist YT Music & personal Home feed selesai!',
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+            ListTile(
+              leading: Icon(ReiconIcons.login, color: c.accentPrimary),
+              title: const Text('Ganti / Login Ulang Akun Google'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await _launchGoogleLoginFlow(context);
+              },
+            ),
+            ListTile(
+              leading: Icon(ReiconIcons.trash, color: c.ytCoral),
+              title: const Text('Logout Google / YT Music'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await CookieManager.instance().deleteAllCookies();
+                await ref
+                    .read(libraryControllerProvider.notifier)
+                    .saveYtMusicAuth(cookie: null);
+                await ref.read(homeFeedControllerProvider.notifier).refresh();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Logout Google / YT Music selesai.'),
+                    ),
+                  );
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _launchGoogleLoginFlow(BuildContext context) async {
+    final res = await AccountLoginWebView.open(
+      context,
+      mode: AccountLoginMode.googleYtMusic,
+    );
+    if (res == null || res.cookieHeader == null) return;
+
+    final ok = await ref
+        .read(libraryControllerProvider.notifier)
+        .saveYtMusicAuth(
+          cookie: res.cookieHeader,
+          visitorData: res.visitorData,
+        );
+    if (ok) {
+      // Refresh personal Home feed + pull YT Music playlists automatically
+      ref.read(homeFeedControllerProvider.notifier).refresh();
+      final count = await ref
+          .read(libraryControllerProvider.notifier)
+          .syncYtMusicLibraryPlaylists();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Google / YT Music connected! Home personal aktif ($count playlist tersinkron).',
+            ),
+          ),
+        );
+      }
+    } else if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gagal verifikasi session Google — coba login ulang ya.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleSpotifyAccount(BuildContext context) async {
+    final c = context.senritsu;
+    final lib = ref.read(libraryControllerProvider);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: c.pillBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
+              title: Text(
+                lib.spotifyConnected
+                    ? 'Login Ulang Spotify (Auto sp_dc)'
+                    : 'Login Spotify di App (Auto sp_dc)',
+              ),
+              subtitle: const Text(
+                'Login biasa — cookie sp_dc otomatis diambil tanpa copas manual',
+              ),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await _launchSpotifyLoginFlow(context);
+              },
+            ),
+            if (lib.spotifyConnected)
+              ListTile(
+                leading: Icon(ReiconIcons.refresh, color: c.spotifyGreen),
+                title: const Text('Sync Playlist Spotify Sekarang'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final count = await ref
+                      .read(libraryControllerProvider.notifier)
+                      .syncSpotifyAccountPlaylists();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Sinkron $count playlist Spotify selesai!'),
+                      ),
+                    );
+                  }
+                },
+              ),
+            ListTile(
+              leading: Icon(ReiconIcons.key, color: c.inkSecondary),
+              title: const Text('Paste sp_dc Manual (Opsional)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _showSpotifyCookieDialog(context);
+              },
+            ),
+            if (lib.spotifyConnected)
+              ListTile(
+                leading: Icon(ReiconIcons.trash, color: c.ytCoral),
+                title: const Text('Logout Spotify'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await CookieManager.instance().deleteAllCookies();
+                  await ref
+                      .read(libraryControllerProvider.notifier)
+                      .saveSpotifySpDc(null);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Logout Spotify selesai.')),
+                    );
+                  }
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _launchSpotifyLoginFlow(BuildContext context) async {
+    final res = await AccountLoginWebView.open(
+      context,
+      mode: AccountLoginMode.spotify,
+    );
+    if (res == null || res.spDc == null) return;
+
+    final ok = await ref
+        .read(libraryControllerProvider.notifier)
+        .saveSpotifySpDc(res.spDc);
+    if (ok) {
+      final count = await ref
+          .read(libraryControllerProvider.notifier)
+          .syncSpotifyAccountPlaylists();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Spotify connected! ($count playlist pribadi tersinkron).',
+            ),
+          ),
+        );
+      }
+    } else if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Cookie sp_dc terambil tapi gagal verifikasi — coba login ulang ya.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _showSpotifyCookieDialog(BuildContext context) async {

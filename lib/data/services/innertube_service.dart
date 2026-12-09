@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../core/constants/app_constants.dart';
+import '../models/playlist.dart';
 import '../models/track.dart';
 import 'potoken_webview_resolver.dart';
 
@@ -43,6 +46,70 @@ class InnerTubeService {
   final PoTokenWebViewResolver _poTokenResolver;
   final Map<String, _CachedStream> _streamCache = {};
   String? _visitorData;
+  String? _authCookie;
+  String? _sapisid;
+
+  bool get isAuthenticated =>
+      _authCookie != null && _authCookie!.isNotEmpty && _sapisid != null;
+
+  /// Extracts `SAPISID` or `__Secure-3PAPISID` from a browser Cookie header string.
+  static String? extractSapisid(String cookieHeader) {
+    for (final raw in cookieHeader.split(';')) {
+      final idx = raw.indexOf('=');
+      if (idx <= 0) continue;
+      final name = raw.substring(0, idx).trim();
+      final val = raw.substring(idx + 1).trim();
+      if ((name == 'SAPISID' || name == '__Secure-3PAPISID') &&
+          val.isNotEmpty) {
+        return val;
+      }
+    }
+    return null;
+  }
+
+  /// Generates Google's standard `SAPISIDHASH <ts>_<sha1>` Authorization header.
+  static String buildSapisidHash(
+    String sapisid, {
+    String origin = 'https://music.youtube.com',
+    int? timestampSec,
+  }) {
+    final ts = timestampSec ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    final digest = sha1.convert(utf8.encode('$ts $sapisid $origin')).toString();
+    return 'SAPISIDHASH ${ts}_$digest';
+  }
+
+  void setAuthCookie(String? cookie, {String? visitorData}) {
+    if (cookie == null || cookie.trim().isEmpty) {
+      _authCookie = null;
+      _sapisid = null;
+      return;
+    }
+    _authCookie = cookie.trim();
+    _sapisid = extractSapisid(_authCookie!);
+    if (visitorData != null && visitorData.isNotEmpty) {
+      _visitorData = visitorData;
+    }
+  }
+
+  Map<String, String> _ytMusicHeaders() {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Origin': 'https://music.youtube.com',
+      'X-Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    };
+    if (_visitorData != null && _visitorData!.isNotEmpty) {
+      headers['X-Goog-Visitor-Id'] = _visitorData!;
+    }
+    if (isAuthenticated) {
+      headers['Cookie'] = _authCookie!;
+      headers['Authorization'] = buildSapisidHash(_sapisid!);
+      headers['X-Goog-AuthUser'] = '0';
+    }
+    return headers;
+  }
 
   InnerTubeService({
     Dio? dio,
@@ -94,15 +161,7 @@ class InnerTubeService {
     try {
       final res = await _dio.post<Map<String, dynamic>>(
         '${AppConstants.ytMusicBaseUrl}/browse',
-        options: Options(
-          headers: const {
-            'Content-Type': 'application/json',
-            'Origin': 'https://music.youtube.com',
-            'Referer': 'https://music.youtube.com/',
-            'User-Agent':
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-          },
-        ),
+        options: Options(headers: _ytMusicHeaders()),
         data: {
           'context': {
             'client': {
@@ -110,6 +169,7 @@ class InnerTubeService {
               'clientVersion': '1.20250501.01.00',
               'hl': 'en',
               'gl': 'ID',
+              'visitorData': ?_visitorData,
             },
           },
           'browseId': 'FEmusic_home',
@@ -207,9 +267,205 @@ class InnerTubeService {
             ),
           );
         }
-        if (shelves.length >= 3) break;
+        if (shelves.length >= 4) break;
       }
       return shelves;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Fetches the signed-in Google/YouTube Music account display name.
+  Future<String?> fetchSignedInAccountName() async {
+    if (!isAuthenticated) return null;
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/account/account_menu',
+        options: Options(headers: _ytMusicHeaders()),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+            },
+          },
+        },
+      );
+      final actions = res.data?['actions'] as List<dynamic>?;
+      if (actions == null || actions.isEmpty) return null;
+      final header = actions.first['openPopupAction']?['popup']
+              ?['multiPageMenuRenderer']?['header']
+          ?['activeAccountHeaderRenderer'];
+      final name = _extractRunsText(header?['accountName']);
+      final handle = _extractRunsText(header?['channelHandle']);
+      if (name != null && name.isNotEmpty) return name;
+      if (handle != null && handle.isNotEmpty) return handle;
+    } catch (_) {}
+    return null;
+  }
+
+  /// Fetches the signed-in user's YouTube Music library playlists + Liked Music.
+  Future<List<UserPlaylist>> fetchUserLibraryPlaylists() async {
+    if (!isAuthenticated) return [];
+    final out = <UserPlaylist>[];
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/browse',
+        options: Options(headers: _ytMusicHeaders()),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+              'gl': 'ID',
+            },
+          },
+          'browseId': 'FEmusic_liked_playlists',
+        },
+      );
+
+      final tabs = res.data?['contents']?['singleColumnBrowseResultsRenderer']
+          ?['tabs'] as List<dynamic>?;
+      if (tabs == null || tabs.isEmpty) return [];
+
+      final sections = tabs.first['tabRenderer']?['content']
+          ?['sectionListRenderer']?['contents'] as List<dynamic>?;
+      if (sections == null) return [];
+
+      final playlistRefs = <({String browseId, String name, String? cover})>[];
+
+      for (final section in sections) {
+        final gridItems =
+            section['gridRenderer']?['items'] as List<dynamic>? ?? const [];
+        final shelfItems =
+            section['musicShelfRenderer']?['contents'] as List<dynamic>? ??
+                const [];
+        for (final item in [...gridItems, ...shelfItems]) {
+          final twoRow = item['musicTwoRowItemRenderer'];
+          if (twoRow != null) {
+            final browseId = twoRow['navigationEndpoint']?['browseEndpoint']
+                ?['browseId'] as String?;
+            if (browseId == null ||
+                browseId.isEmpty ||
+                browseId == 'FEmusic_liked_playlists') {
+              continue;
+            }
+            final name = _extractRunsText(twoRow['title']) ?? 'YT Playlist';
+            final thumbs = twoRow['thumbnailRenderer']
+                ?['musicThumbnailRenderer']?['thumbnail']?['thumbnails']
+                as List<dynamic>?;
+            final cover = thumbs != null && thumbs.isNotEmpty
+                ? _upscaleYtThumb(thumbs.last['url'] as String?)
+                : null;
+            playlistRefs.add((browseId: browseId, name: name, cover: cover));
+          }
+        }
+      }
+
+      // Fetch tracks for up to 12 playlists concurrently (capped for speed)
+      final capped = playlistRefs.take(12).toList();
+      final fetchedLists = await Future.wait(
+        capped.map((ref) async {
+          final tracks = await fetchPlaylistTracks(ref.browseId, limit: 60);
+          if (tracks.isEmpty) return null;
+          return UserPlaylist(
+            id: 'ytpl:${ref.browseId}',
+            name: ref.name,
+            coverUrl: ref.cover ?? tracks.first.artworkUrl,
+            originSource: TrackSource.youtubeMusic,
+            tracks: tracks,
+          );
+        }),
+      );
+
+      for (final pl in fetchedLists) {
+        if (pl != null) out.add(pl);
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// Fetches tracks inside a YouTube Music playlist browseId (e.g. `VLLM`, `VLPL...`).
+  Future<List<Track>> fetchPlaylistTracks(
+    String browseId, {
+    int limit = 60,
+  }) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/browse',
+        options: Options(headers: _ytMusicHeaders()),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+              'gl': 'ID',
+            },
+          },
+          'browseId': browseId,
+        },
+      );
+
+      final tracks = <Track>[];
+      final seen = <String>{};
+
+      void walk(dynamic node) {
+        if (tracks.length >= limit) return;
+        if (node is Map<String, dynamic>) {
+          final item = node['musicResponsiveListItemRenderer'];
+          if (item is Map<String, dynamic>) {
+            final vid = item['playlistItemData']?['videoId'] as String?;
+            if (vid != null && vid.isNotEmpty && seen.add(vid)) {
+              final flex = item['flexColumns'] as List<dynamic>? ?? [];
+              final title = _extractFlexColumnText(flex, 0) ?? 'Unknown';
+              final sub = _extractFlexColumnText(flex, 1) ?? '';
+              final parts = sub.split(' • ');
+              final artist =
+                  parts.isNotEmpty && parts.first.trim().isNotEmpty
+                      ? parts.first.trim()
+                      : 'YouTube Music';
+              final fixed = item['fixedColumns'] as List<dynamic>? ?? [];
+              Duration dur = Duration.zero;
+              if (fixed.isNotEmpty) {
+                final durText = _extractRunsText(
+                  fixed.first['musicResponsiveListItemFixedColumnRenderer']
+                      ?['text'],
+                );
+                dur = parseDurationText(durText);
+              }
+              final thumbs = item['thumbnail']?['musicThumbnailRenderer']
+                  ?['thumbnail']?['thumbnails'] as List<dynamic>?;
+              final art = thumbs != null && thumbs.isNotEmpty
+                  ? _upscaleYtThumb(thumbs.last['url'] as String?)
+                  : null;
+              tracks.add(
+                Track(
+                  id: 'yt:$vid',
+                  title: title,
+                  artist: artist,
+                  artworkUrl: art,
+                  duration: dur,
+                  source: TrackSource.youtubeMusic,
+                  videoId: vid,
+                ),
+              );
+            }
+          }
+          for (final v in node.values) {
+            walk(v);
+          }
+        } else if (node is List) {
+          for (final e in node) {
+            walk(e);
+          }
+        }
+      }
+
+      walk(res.data);
+      return tracks;
     } catch (_) {
       return [];
     }
@@ -220,15 +476,7 @@ class InnerTubeService {
     try {
       final res = await _dio.post<Map<String, dynamic>>(
         '${AppConstants.ytMusicBaseUrl}/next',
-        options: Options(
-          headers: const {
-            'Content-Type': 'application/json',
-            'Origin': 'https://music.youtube.com',
-            'Referer': 'https://music.youtube.com/',
-            'User-Agent':
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-          },
-        ),
+        options: Options(headers: _ytMusicHeaders()),
         data: {
           'context': {
             'client': {
@@ -468,15 +716,7 @@ class InnerTubeService {
     try {
       final res = await _dio.post<Map<String, dynamic>>(
         '${AppConstants.ytMusicBaseUrl}/search',
-        options: Options(
-          headers: const {
-            'Content-Type': 'application/json',
-            'Origin': 'https://music.youtube.com',
-            'Referer': 'https://music.youtube.com/',
-            'User-Agent':
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-          },
-        ),
+        options: Options(headers: _ytMusicHeaders()),
         data: {
           'context': {
             'client': {

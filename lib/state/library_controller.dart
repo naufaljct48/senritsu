@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/constants/app_constants.dart';
 import '../data/models/playlist.dart';
 import '../data/models/track.dart';
+import '../data/services/innertube_service.dart';
 import '../data/services/spotify_service.dart';
 import '../data/storage/local_storage.dart';
 import 'providers.dart';
@@ -13,8 +14,11 @@ class LibraryState {
   final Map<String, String> videoOverrides;
   final String? spotifySpDc;
   final bool spotifyConnected;
+  final bool ytMusicConnected;
+  final String? ytMusicAccountName;
   final List<String> pipedInstances;
   final bool isSyncingSpotify;
+  final bool isSyncingYtMusic;
 
   const LibraryState({
     this.likedTracks = const [],
@@ -23,8 +27,11 @@ class LibraryState {
     this.videoOverrides = const {},
     this.spotifySpDc,
     this.spotifyConnected = false,
+    this.ytMusicConnected = false,
+    this.ytMusicAccountName,
     this.pipedInstances = AppConstants.defaultPipedInstances,
     this.isSyncingSpotify = false,
+    this.isSyncingYtMusic = false,
   });
 
   bool isLiked(String trackId) => likedTracks.any((t) => t.id == trackId);
@@ -37,8 +44,12 @@ class LibraryState {
     String? spotifySpDc,
     bool clearSpotifySpDc = false,
     bool? spotifyConnected,
+    bool? ytMusicConnected,
+    String? ytMusicAccountName,
+    bool clearYtMusicAccount = false,
     List<String>? pipedInstances,
     bool? isSyncingSpotify,
+    bool? isSyncingYtMusic,
   }) {
     return LibraryState(
       likedTracks: likedTracks ?? this.likedTracks,
@@ -48,8 +59,13 @@ class LibraryState {
       spotifySpDc:
           clearSpotifySpDc ? null : (spotifySpDc ?? this.spotifySpDc),
       spotifyConnected: spotifyConnected ?? this.spotifyConnected,
+      ytMusicConnected: ytMusicConnected ?? this.ytMusicConnected,
+      ytMusicAccountName: clearYtMusicAccount
+          ? null
+          : (ytMusicAccountName ?? this.ytMusicAccountName),
       pipedInstances: pipedInstances ?? this.pipedInstances,
       isSyncingSpotify: isSyncingSpotify ?? this.isSyncingSpotify,
+      isSyncingYtMusic: isSyncingYtMusic ?? this.isSyncingYtMusic,
     );
   }
 }
@@ -57,8 +73,9 @@ class LibraryState {
 class LibraryController extends StateNotifier<LibraryState> {
   final LocalStorage _storage;
   final SpotifyService _spotify;
+  final InnerTubeService _innerTube;
 
-  LibraryController(this._storage, this._spotify)
+  LibraryController(this._storage, this._spotify, this._innerTube)
       : super(const LibraryState()) {
     _hydrate();
   }
@@ -69,7 +86,14 @@ class LibraryController extends StateNotifier<LibraryState> {
     final playlists = await _storage.getPlaylists();
     final overrides = await _storage.getVideoOverrides();
     final spDc = await _storage.getSpotifySpDc();
+    final ytCookie = await _storage.getYtMusicCookie();
+    final ytAccountName = await _storage.getYtMusicAccountName();
+    final ytVisitor = await _storage.getYtMusicVisitorData();
     final piped = await _storage.getPipedInstances();
+
+    if (ytCookie != null && ytCookie.isNotEmpty) {
+      _innerTube.setAuthCookie(ytCookie, visitorData: ytVisitor);
+    }
 
     state = state.copyWith(
       likedTracks: liked,
@@ -78,12 +102,29 @@ class LibraryController extends StateNotifier<LibraryState> {
       videoOverrides: overrides,
       spotifySpDc: spDc,
       spotifyConnected: spDc != null && spDc.isNotEmpty,
+      ytMusicConnected: _innerTube.isAuthenticated,
+      ytMusicAccountName: ytAccountName,
       pipedInstances: piped,
     );
 
     if (spDc != null && spDc.isNotEmpty) {
       final token = await _spotify.refreshWebToken(spDc);
-      state = state.copyWith(spotifyConnected: token != null);
+      if (mounted) {
+        state = state.copyWith(spotifyConnected: token != null);
+      }
+    }
+
+    if (_innerTube.isAuthenticated &&
+        (ytAccountName == null || ytAccountName.isEmpty)) {
+      final fetchedName = await _innerTube.fetchSignedInAccountName();
+      if (fetchedName != null && mounted) {
+        await _storage.setYtMusicAuth(
+          cookie: ytCookie,
+          accountName: fetchedName,
+          visitorData: ytVisitor,
+        );
+        state = state.copyWith(ytMusicAccountName: fetchedName);
+      }
     }
   }
 
@@ -198,6 +239,56 @@ class LibraryController extends StateNotifier<LibraryState> {
     }
   }
 
+  Future<bool> saveYtMusicAuth({
+    required String? cookie,
+    String? visitorData,
+    String? accountName,
+  }) async {
+    if (cookie == null || cookie.trim().isEmpty) {
+      _innerTube.setAuthCookie(null);
+      await _storage.setYtMusicAuth(cookie: null);
+      state = state.copyWith(
+        ytMusicConnected: false,
+        clearYtMusicAccount: true,
+      );
+      return false;
+    }
+
+    _innerTube.setAuthCookie(cookie, visitorData: visitorData);
+    if (!_innerTube.isAuthenticated) {
+      return false;
+    }
+
+    final resolvedName =
+        accountName ?? await _innerTube.fetchSignedInAccountName();
+    await _storage.setYtMusicAuth(
+      cookie: cookie,
+      accountName: resolvedName,
+      visitorData: visitorData,
+    );
+    state = state.copyWith(
+      ytMusicConnected: true,
+      ytMusicAccountName: resolvedName ?? 'Google Account',
+    );
+    return true;
+  }
+
+  Future<int> syncYtMusicLibraryPlaylists() async {
+    if (!_innerTube.isAuthenticated) return 0;
+    state = state.copyWith(isSyncingYtMusic: true);
+    try {
+      final fetched = await _innerTube.fetchUserLibraryPlaylists();
+      for (final pl in fetched) {
+        await saveImportedPlaylist(pl);
+      }
+      return fetched.length;
+    } finally {
+      if (mounted) {
+        state = state.copyWith(isSyncingYtMusic: false);
+      }
+    }
+  }
+
   Future<void> saveVideoOverride(String trackId, String videoId) async {
     final updated = Map<String, String>.from(state.videoOverrides)
       ..[trackId] = videoId;
@@ -217,5 +308,6 @@ final libraryControllerProvider =
   return LibraryController(
     ref.read(localStorageProvider),
     ref.read(spotifyServiceProvider),
+    ref.read(innerTubeServiceProvider),
   );
 });
