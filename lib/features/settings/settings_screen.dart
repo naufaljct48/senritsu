@@ -76,28 +76,51 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     return SafeArea(
       bottom: false,
-      child: ListView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          ref.watch(playerControllerProvider.select((s) => s.currentTrack != null))
-              ? 170
-              : 105,
+      child: ListTileTheme(
+        data: ListTileThemeData(
+          dense: true,
+          visualDensity: const VisualDensity(vertical: -1.5),
+          minLeadingWidth: 22,
+          horizontalTitleGap: 12,
+          iconColor: c.inkSecondary,
+          titleTextStyle: AppTheme.bodyFont(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            color: c.inkPrimary,
+          ),
+          subtitleTextStyle: AppTheme.bodyFont(
+            fontSize: 11.5,
+            height: 1.32,
+            color: c.inkSecondary,
+          ),
         ),
-        children: [
-          Text(
-            'Settings',
-            style: AppTheme.displayFont(fontSize: 28, color: c.inkPrimary),
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            16,
+            18,
+            ref.watch(
+                    playerControllerProvider.select((s) => s.currentTrack != null))
+                ? 170
+                : 105,
           ),
-          const SizedBox(height: 18),
+          children: [
+            Text(
+              'Settings',
+              style: AppTheme.displayFont(fontSize: 23, color: c.inkPrimary),
+            ),
+            const SizedBox(height: 16),
 
-          // 1. Theme Atmosphere
-          Text(
-            'Theme Atmosphere',
-            style: AppTheme.displayFont(fontSize: 17, color: c.inkPrimary),
-          ),
-          const SizedBox(height: 10),
+            // 1. Theme Atmosphere
+            Text(
+              'THEME ATMOSPHERE',
+              style: AppTheme.monoFont(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: c.inkMuted,
+              ),
+            ),
+            const SizedBox(height: 8),
           GlassCard(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -140,15 +163,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Text(
                   'Backdrop Style',
                   style: AppTheme.bodyFont(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: c.inkSecondary,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                  spacing: 7,
+                  runSpacing: 7,
                   children: BackgroundStyle.values.map((style) {
                     final selected = theme.backgroundStyle == style;
                     return GestureDetector(
@@ -166,14 +189,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
+                          horizontal: 10,
+                          vertical: 6,
                         ),
                         decoration: BoxDecoration(
                           color: selected
                               ? c.accentPrimary.withValues(alpha: 0.22)
                               : Colors.transparent,
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(11),
                           border: Border.all(
                             color: selected ? c.accentPrimary : c.cardBorder,
                           ),
@@ -181,7 +204,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         child: Text(
                           '${style.japaneseTag}  ${style.label}',
                           style: AppTheme.displayFont(
-                            fontSize: 12.5,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w500,
                             color: selected ? c.accentPrimary : c.inkPrimary,
                           ),
@@ -263,10 +286,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // 2. Music Sources & Local Cache
           Text(
-            'Accounts, Sources & Cache',
-            style: AppTheme.displayFont(fontSize: 17, color: c.inkPrimary),
+            'ACCOUNTS, SOURCES & CACHE',
+            style: AppTheme.monoFont(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: c.inkMuted,
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           GlassCard(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             child: Column(
@@ -460,7 +487,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(height: 1, color: c.cardBorder),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.headphones, color: c.inkSecondary),
+                  leading: Icon(ReiconIcons.headphones,
+                      size: 19, color: c.inkSecondary),
                   title: const Text('Audio Engine'),
                   subtitle: const Text(
                     'media_kit (libmpv) • Local Cache Proxy + iOS Background',
@@ -469,7 +497,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 18),
+          Center(
+            child: Text(
+              'Senritsu 旋律  •  v0.1.3',
+              style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
+            ),
+          ),
         ],
+      ),
       ),
     );
   }

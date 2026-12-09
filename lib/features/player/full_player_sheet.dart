@@ -155,8 +155,12 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       backgroundColor: Colors.transparent,
       body: GestureDetector(
         onVerticalDragEnd: (details) {
-          if ((details.primaryVelocity ?? 0) > 450) {
+          final v = details.primaryVelocity ?? 0;
+          if (v > 420) {
             Navigator.of(context).maybePop();
+          } else if (v < -420 && !_showLyrics) {
+            HapticFeedback.lightImpact();
+            _openQueueSheet(context);
           }
         },
         child: FluidBackground(
@@ -778,7 +782,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
 
                     // Bottom Utility Row
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+                      padding: const EdgeInsets.fromLTRB(22, 0, 22, 6),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -813,6 +817,35 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             onTap: () => _openQueueSheet(context),
                           ),
                         ],
+                      ),
+                    ),
+
+                    // Subtle swipe-up grabber hint for Queue
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _openQueueSheet(context);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 2, 0, 8),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              ReiconIcons.chevronUp,
+                              size: 14,
+                              color: mutedInk.withValues(alpha: 0.65),
+                            ),
+                            Text(
+                              'SWIPE UP FOR QUEUE',
+                              style: AppTheme.monoFont(
+                                fontSize: 9,
+                                color: mutedInk.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -894,14 +927,17 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       ),
       builder: (ctx) => DraggableScrollableSheet(
         expand: false,
-        initialChildSize: 0.6,
-        maxChildSize: 0.88,
+        initialChildSize: 0.64,
+        minChildSize: 0.38,
+        maxChildSize: 0.90,
         builder: (_, scrollCtrl) => Consumer(
           builder: (context, ref, _) {
             final p = ref.watch(playerControllerProvider);
+            final hasUpNext = p.currentIndex >= 0 &&
+                p.currentIndex < p.queue.length - 1;
             return Column(
               children: [
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Container(
                   width: 38,
                   height: 4,
@@ -911,69 +947,178 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 8),
                   child: Row(
                     children: [
-                      Text(
-                        'Up Next Queue',
-                        style: AppTheme.displayFont(
-                          fontSize: 21,
-                          color: c.inkPrimary,
-                        ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Up Next Queue',
+                            style: AppTheme.displayFont(
+                              fontSize: 19,
+                              color: c.inkPrimary,
+                            ),
+                          ),
+                          Text(
+                            '${p.queue.length} tracks • tahan & geser ≡ untuk atur urutan',
+                            style: AppTheme.bodyFont(
+                              fontSize: 11,
+                              color: c.inkMuted,
+                            ),
+                          ),
+                        ],
                       ),
                       const Spacer(),
-                      Text(
-                        '${p.queue.length} tracks',
-                        style: AppTheme.monoFont(color: c.inkMuted),
-                      ),
+                      if (hasUpNext)
+                        TextButton(
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            ref
+                                .read(playerControllerProvider.notifier)
+                                .clearUpNext();
+                          },
+                          child: Text(
+                            'Clear',
+                            style: AppTheme.bodyFont(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.ytCoral,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
                 Expanded(
-                  child: ListView.builder(
-                    controller: scrollCtrl,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: ReorderableListView.builder(
+                    scrollController: scrollCtrl,
+                    buildDefaultDragHandles: false,
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
                     itemCount: p.queue.length,
+                    proxyDecorator: (child, index, animation) {
+                      return Material(
+                        color: c.cardGlass,
+                        elevation: 10,
+                        shadowColor: Colors.black.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(14),
+                        child: child,
+                      );
+                    },
+                    onReorderStart: (_) => HapticFeedback.mediumImpact(),
+                    onReorder: (oldIndex, newIndex) {
+                      HapticFeedback.selectionClick();
+                      ref
+                          .read(playerControllerProvider.notifier)
+                          .reorderQueue(oldIndex, newIndex);
+                    },
                     itemBuilder: (_, idx) {
                       final item = p.queue[idx];
                       final isCurrent = idx == p.currentIndex;
-                      return ListTile(
-                        leading: TrackArtwork(
-                          url: item.artworkUrl,
-                          size: 42,
-                          borderRadius: 10,
+                      final rom = watchRomanizedTitle(
+                        ref,
+                        item.title,
+                        contextHint: item.artist,
+                      );
+                      return Container(
+                        key: ValueKey('q_${item.id}_$idx'),
+                        margin: const EdgeInsets.symmetric(vertical: 2),
+                        decoration: BoxDecoration(
+                          color: isCurrent
+                              ? c.accentPrimary.withValues(alpha: 0.12)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        title: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTheme.bodyFont(
-                            fontWeight:
-                                isCurrent ? FontWeight.w700 : FontWeight.w500,
-                            color: isCurrent ? c.accentPrimary : c.inkPrimary,
-                          ),
-                        ),
-                        subtitle: Text(
-                          item.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        trailing: isCurrent
-                            ? Icon(ReiconIcons.soundwave,
-                                size: 18, color: c.accentPrimary)
-                            : IconButton(
-                                icon: Icon(ReiconIcons.x,
-                                    size: 16, color: c.inkMuted),
-                                onPressed: () => ref
-                                    .read(playerControllerProvider.notifier)
-                                    .removeFromQueue(idx),
+                        child: ListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.fromLTRB(10, 2, 6, 2),
+                          leading: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              TrackArtwork(
+                                url: item.artworkUrl,
+                                size: 42,
+                                borderRadius: 10,
                               ),
-                        onTap: () {
-                          ref
-                              .read(playerControllerProvider.notifier)
-                              .jumpToQueueIndex(idx);
-                          Navigator.pop(ctx);
-                        },
+                              if (isCurrent)
+                                Container(
+                                  width: 42,
+                                  height: 42,
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.45),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(
+                                    ReiconIcons.soundwave,
+                                    size: 18,
+                                    color: c.accentPrimary,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          title: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.bodyFont(
+                              fontSize: 13.5,
+                              fontWeight: isCurrent
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                              color: isCurrent ? c.accentPrimary : c.inkPrimary,
+                            ),
+                          ),
+                          subtitle: Text(
+                            rom != null ? '$rom • ${item.artist}' : item.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.bodyFont(
+                              fontSize: 11.5,
+                              color: c.inkSecondary,
+                            ),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!isCurrent)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    ReiconIcons.x,
+                                    size: 15,
+                                    color: c.inkMuted,
+                                  ),
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    ref
+                                        .read(playerControllerProvider.notifier)
+                                        .removeFromQueue(idx);
+                                  },
+                                ),
+                              ReorderableDragStartListener(
+                                index: idx,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 8,
+                                  ),
+                                  child: Icon(
+                                    Icons.drag_handle_rounded,
+                                    size: 20,
+                                    color: c.inkMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          onTap: () {
+                            ref
+                                .read(playerControllerProvider.notifier)
+                                .jumpToQueueIndex(idx);
+                            Navigator.pop(ctx);
+                          },
+                        ),
                       );
                     },
                   ),

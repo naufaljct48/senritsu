@@ -7,6 +7,7 @@ import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/romanizer_service.dart';
 import 'package:senritsu/data/services/spotify_service.dart';
+import 'package:senritsu/state/player_controller.dart';
 
 void main() {
   group('LyricsService', () {
@@ -198,6 +199,19 @@ void main() {
       expect(svc.romanizeSync('今日は誰の番だ？', contextHint: 'YOASOBI'), 'Kyō wa dare no ban da?');
       expect(svc.romanizeSync('晴天', contextHint: '周杰倫'), 'Qíng tiān');
       expect(svc.romanizeSync('告白气球', contextHint: 'Jay Chou'), 'Gào bái qì qiú');
+    });
+  });
+
+  group('PlayerController queue reordering', () {
+    test('keeps currentIndex locked to active track across drag directions', () {
+      // Moving currently playing track (idx 1) down past idx 3 (Flutter newIndex=4 -> target=3)
+      expect(PlayerController.computeReorderedCurrentIndex(1, 1, 4), 3);
+      // Moving track from below (idx 3) above current (idx 1) -> current shifts to 2
+      expect(PlayerController.computeReorderedCurrentIndex(1, 3, 0), 2);
+      // Moving track from above (idx 0) below current (idx 2) -> current shifts to 1
+      expect(PlayerController.computeReorderedCurrentIndex(2, 0, 4), 1);
+      // Moving two tracks both below current -> current stays untouched
+      expect(PlayerController.computeReorderedCurrentIndex(0, 2, 4), 0);
     });
   });
 }

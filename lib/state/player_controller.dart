@@ -211,7 +211,63 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
     final updated = List<Track>.from(state.queue)..removeAt(index);
     final newIdx = index < state.currentIndex ? state.currentIndex - 1 : state.currentIndex;
+    _preResolvedForTrackId = null;
     state = state.copyWith(queue: updated, currentIndex: newIdx);
+  }
+
+  /// Computes the updated [currentIndex] after moving a queue item from [oldIndex]
+  /// to [newIndex] (using Flutter's ReorderableListView index convention).
+  static int computeReorderedCurrentIndex(
+    int currentIndex,
+    int oldIndex,
+    int newIndex,
+  ) {
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    if (currentIndex == oldIndex) return target;
+    if (oldIndex < currentIndex && target >= currentIndex) {
+      return currentIndex - 1;
+    }
+    if (oldIndex > currentIndex && target <= currentIndex) {
+      return currentIndex + 1;
+    }
+    return currentIndex;
+  }
+
+  /// Drag-to-reorder any track in the active queue without interrupting playback.
+  void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 ||
+        oldIndex >= state.queue.length ||
+        newIndex < 0 ||
+        newIndex > state.queue.length) {
+      return;
+    }
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    if (oldIndex == target) return;
+
+    final updated = List<Track>.from(state.queue);
+    final moved = updated.removeAt(oldIndex);
+    updated.insert(target, moved);
+
+    final nextCurrent = computeReorderedCurrentIndex(
+      state.currentIndex,
+      oldIndex,
+      newIndex,
+    );
+    _preResolvedForTrackId = null;
+    state = state.copyWith(queue: updated, currentIndex: nextCurrent);
+  }
+
+  /// Clears all upcoming tracks after the currently playing track.
+  void clearUpNext() {
+    if (state.currentIndex < 0 ||
+        state.currentIndex >= state.queue.length - 1) {
+      return;
+    }
+    final kept = state.queue.sublist(0, state.currentIndex + 1);
+    _preResolvedForTrackId = null;
+    state = state.copyWith(queue: kept);
   }
 
   Future<void> jumpToQueueIndex(int index) async {
