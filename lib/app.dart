@@ -62,8 +62,8 @@ class SenritsuApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       scrollBehavior: const _SenritsuBouncingScrollBehavior(),
       themeMode: themeSettings.themeMode,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
+      theme: AppTheme.lightFor(themeSettings.palette),
+      darkTheme: AppTheme.darkFor(themeSettings.palette),
       home: const _MainShell(),
     );
   }
@@ -111,11 +111,17 @@ class _MainShellState extends ConsumerState<_MainShell> {
   @override
   Widget build(BuildContext context) {
     final themeSettings = ref.watch(themeControllerProvider);
-    final player = ref.watch(playerControllerProvider);
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
     final isDark = context.isDarkTheme;
 
     final bgColors = themeSettings.backgroundStyle == BackgroundStyle.albumFluid
-        ? (isDark ? player.albumDarkPalette : player.albumLightPalette)
+        ? ref.watch(
+            playerControllerProvider.select(
+              (s) => isDark ? s.albumDarkPalette : s.albumLightPalette,
+            ),
+          )
         : themeSettings.backgroundStyle.presetColors(isDark);
 
     final movingForward = _index >= _prevIndex;
@@ -157,6 +163,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
               customPhotoPath: themeSettings.customPhotoPath,
               blurSigma: themeSettings.backgroundBlur,
               dimOpacity: themeSettings.backgroundDim,
+              animate: false,
               child: Stack(
                 children: [
                   // Smooth directional slide + fade transition between bottom nav tabs
@@ -184,7 +191,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: player.currentTrack != null ? 185 : 112,
+                    height: hasTrack ? 185 : 112,
                     child: IgnorePointer(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
@@ -254,12 +261,13 @@ class _FloatingGlassNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.senritsu;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(26),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
           child: Container(
             height: 62,
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -325,6 +333,7 @@ class _FloatingGlassNavBar extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

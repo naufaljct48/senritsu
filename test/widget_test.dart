@@ -93,6 +93,63 @@ void main() {
       final best = SpotifyService.pickBestMatch(target, candidates);
       expect(best.videoId, 'studio456');
     });
+
+    test('computeTotp produces deterministic 6-digit code', () {
+      const cipher = [
+        44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120,
+        97, 75, 76, 94, 102, 43, 69, 49, 120, 118, 80, 64, 78,
+      ];
+      final code = SpotifyService.computeTotp(1796834400, cipher);
+      expect(code.length, 6);
+      expect(int.tryParse(code), isNotNull);
+      expect(SpotifyService.computeTotp(1796834405, cipher), code);
+    });
+
+    test('parsePathfinderSearchTracks extracts tracks with best artwork', () {
+      final sample = {
+        'data': {
+          'searchV2': {
+            'tracksV2': {
+              'items': [
+                {
+                  'item': {
+                    'data': {
+                      'id': '7ovUcF5uHTBRzUpB6ZOmvt',
+                      'name': 'アイドル',
+                      'artists': {
+                        'items': [
+                          {
+                            'profile': {'name': 'YOASOBI'}
+                          }
+                        ]
+                      },
+                      'albumOfTrack': {
+                        'name': 'THE BOOK 3',
+                        'coverArt': {
+                          'sources': [
+                            {'url': 'https://img/64.jpg', 'width': 64},
+                            {'url': 'https://img/640.jpg', 'width': 640},
+                          ]
+                        }
+                      },
+                      'duration': {'totalMilliseconds': 213233},
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      };
+      final tracks = SpotifyService.parsePathfinderSearchTracks(sample);
+      expect(tracks.length, 1);
+      expect(tracks.first.id, 'sp:7ovUcF5uHTBRzUpB6ZOmvt');
+      expect(tracks.first.title, 'アイドル');
+      expect(tracks.first.artist, 'YOASOBI');
+      expect(tracks.first.album, 'THE BOOK 3');
+      expect(tracks.first.artworkUrl, 'https://img/640.jpg');
+      expect(tracks.first.duration, const Duration(milliseconds: 213233));
+    });
   });
 
   group('InnerTubeService', () {
@@ -125,6 +182,7 @@ void main() {
     test('ThemeSettings round-trips cleanly', () {
       const original = ThemeSettings(
         themeMode: ThemeMode.light,
+        palette: AppPalette.matchaPastel,
         backgroundStyle: BackgroundStyle.matchaRain,
         customPhotoPath: '/var/mobile/photo.jpg',
         backgroundBlur: 22.5,
@@ -135,6 +193,7 @@ void main() {
       );
       final restored = ThemeSettings.fromJson(original.toJson());
       expect(restored.themeMode, ThemeMode.light);
+      expect(restored.palette, AppPalette.matchaPastel);
       expect(restored.backgroundStyle, BackgroundStyle.matchaRain);
       expect(restored.customPhotoPath, '/var/mobile/photo.jpg');
       expect(restored.backgroundBlur, 22.5);

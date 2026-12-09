@@ -41,7 +41,11 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.senritsu;
     final lib = ref.watch(libraryControllerProvider);
-    final player = ref.watch(playerControllerProvider);
+    final (hasTrack, hasSleepTimer, sleepAtEndOfTrack) = ref.watch(
+      playerControllerProvider.select(
+        (s) => (s.currentTrack != null, s.hasSleepTimer, s.sleepAtEndOfTrack),
+      ),
+    );
     final feed = ref.watch(homeFeedControllerProvider);
     final isDark = context.isDarkTheme;
 
@@ -159,7 +163,7 @@ class HomeScreen extends ConsumerWidget {
               ),
             ),
 
-            if (player.hasSleepTimer)
+            if (hasSleepTimer)
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
                 sliver: SliverToBoxAdapter(
@@ -173,7 +177,7 @@ class HomeScreen extends ConsumerWidget {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            player.sleepAtEndOfTrack
+                            sleepAtEndOfTrack
                                 ? 'Sleep timer: berhenti setelah lagu selesai'
                                 : 'Sleep timer aktif',
                             style: AppTheme.bodyFont(
@@ -431,7 +435,7 @@ class HomeScreen extends ConsumerWidget {
 
             // Dynamic bottom clearance (compact when MiniPlayer is hidden)
             SliverToBoxAdapter(
-              child: SizedBox(height: player.currentTrack != null ? 168 : 102),
+              child: SizedBox(height: hasTrack ? 168 : 102),
             ),
           ],
         ),

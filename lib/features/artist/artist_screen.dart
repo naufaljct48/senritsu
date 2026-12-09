@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -104,23 +103,21 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                     CachedNetworkImage(
                       imageUrl: bannerArt,
                       fit: BoxFit.cover,
+                      memCacheWidth: 800,
                     )
                   else
                     Container(color: c.accentPrimary.withValues(alpha: 0.2)),
-                  BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 2, sigmaY: 2),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            c.baseBg.withValues(alpha: 0.15),
-                            c.baseBg.withValues(alpha: 0.55),
-                            c.baseBg,
-                          ],
-                          stops: const [0.0, 0.58, 1.0],
-                        ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          c.baseBg.withValues(alpha: 0.18),
+                          c.baseBg.withValues(alpha: 0.60),
+                          c.baseBg,
+                        ],
+                        stops: const [0.0, 0.58, 1.0],
                       ),
                     ),
                   ),

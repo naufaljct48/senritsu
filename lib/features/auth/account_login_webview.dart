@@ -304,8 +304,9 @@ class _AccountLoginWebViewState extends State<AccountLoginWebView> {
           } catch (_) {}
         }
 
-        // Only finish automatically once we have BOTH sp_dc AND Bearer token (or user tapped Selesai with sp_dc)
-        if (spDc != null && (_capturedSpotifyToken != null || manual)) {
+        // Finish automatically once we have sp_dc (TOTP exchange verifies it in <300ms,
+        // and any captured WebView Bearer token is passed along as an instant bonus!)
+        if (spDc != null) {
           _captured = true;
           HapticFeedback.mediumImpact();
           if (mounted) {

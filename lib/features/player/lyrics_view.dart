@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/theme/app_theme.dart';
@@ -277,14 +276,12 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
                 final isActive = index == _activeIndex;
                 final distance =
                     (_activeIndex < 0) ? 1 : (index - _activeIndex).abs();
-                final blurAmount =
-                    isActive ? 0.0 : (distance * 0.25).clamp(0.0, 0.65);
                 final key = _lineKeys.putIfAbsent(index, () => GlobalKey());
                 final showRomLine = widget.showRomanized &&
                     line.romanized != null &&
                     line.romanized!.isNotEmpty;
 
-                Widget textWidget = Column(
+                final textWidget = Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -315,16 +312,6 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
                     ],
                   ],
                 );
-
-                if (blurAmount > 0.05) {
-                  textWidget = ImageFiltered(
-                    imageFilter: ImageFilter.blur(
-                      sigmaX: blurAmount,
-                      sigmaY: blurAmount,
-                    ),
-                    child: textWidget,
-                  );
-                }
 
                 return GestureDetector(
                   key: key,

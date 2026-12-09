@@ -129,12 +129,9 @@ class LibraryScreen extends ConsumerWidget {
                             },
                       child: Row(
                         children: [
-                          Icon(
-                            lib.ytMusicConnected
-                                ? ReiconIcons.refresh
-                                : ReiconIcons.musicNote,
-                            size: 16,
-                            color: c.ytCoral,
+                          const BrandSourceIcon(
+                            source: TrackSource.youtubeMusic,
+                            size: 17,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -214,12 +211,9 @@ class LibraryScreen extends ConsumerWidget {
                             },
                       child: Row(
                         children: [
-                          Icon(
-                            lib.spotifyConnected
-                                ? ReiconIcons.refresh
-                                : ReiconIcons.vinyl,
-                            size: 16,
-                            color: c.spotifyGreen,
+                          const BrandSourceIcon(
+                            source: TrackSource.spotify,
+                            size: 17,
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -308,9 +302,19 @@ class LibraryScreen extends ConsumerWidget {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
             sliver: SliverToBoxAdapter(
-              child: Text(
-                'Playlists (${lib.playlists.length})',
-                style: AppTheme.displayFont(fontSize: 19, color: c.inkPrimary),
+              child: Row(
+                children: [
+                  Text(
+                    'Playlists (${lib.playlists.length})',
+                    style: AppTheme.displayFont(fontSize: 19, color: c.inkPrimary),
+                  ),
+                  const Spacer(),
+                  if (lib.playlists.length > 1)
+                    Text(
+                      'geser ≡ untuk atur',
+                      style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
+                    ),
+                ],
               ),
             ),
           ),
@@ -335,84 +339,114 @@ class LibraryScreen extends ConsumerWidget {
           else
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, index) {
-                    final pl = lib.playlists[index];
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: GlassCard(
-                        padding: const EdgeInsets.all(12),
-                        borderRadius: 18,
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => _PlaylistDetailScreen(playlistId: pl.id),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            TrackArtwork(
-                              url: pl.coverUrl ??
-                                  (pl.tracks.isNotEmpty
-                                      ? pl.tracks.first.artworkUrl
-                                      : null),
-                              size: 52,
-                              borderRadius: 12,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    pl.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppTheme.bodyFont(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: c.inkPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    children: [
-                                      if (pl.originSource != null) ...[
-                                        SourceBadge(
-                                          source: pl.originSource!,
-                                          compact: true,
-                                        ),
-                                        const SizedBox(width: 6),
-                                      ],
-                                      Text(
-                                        '${pl.tracks.length} tracks',
-                                        style: AppTheme.monoFont(
-                                          fontSize: 11,
-                                          color: c.inkMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              icon: Icon(
-                                ReiconIcons.trash,
-                                size: 18,
-                                color: c.inkMuted,
-                              ),
-                              onPressed: () => ref
-                                  .read(libraryControllerProvider.notifier)
-                                  .deletePlaylist(pl.id),
-                            ),
-                          ],
+              sliver: SliverReorderableList(
+                itemCount: lib.playlists.length,
+                proxyDecorator: (child, index, animation) {
+                  return Material(
+                    color: Colors.transparent,
+                    elevation: 10,
+                    shadowColor: Colors.black.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(18),
+                    child: child,
+                  );
+                },
+                onReorderStart: (_) => HapticFeedback.mediumImpact(),
+                onReorder: (oldIndex, newIndex) {
+                  HapticFeedback.selectionClick();
+                  ref
+                      .read(libraryControllerProvider.notifier)
+                      .reorderPlaylists(oldIndex, newIndex);
+                },
+                itemBuilder: (context, index) {
+                  final pl = lib.playlists[index];
+                  return Padding(
+                    key: ValueKey('lib_pl_${pl.id}'),
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: GlassCard(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 6, 12),
+                      borderRadius: 18,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => _PlaylistDetailScreen(playlistId: pl.id),
                         ),
                       ),
-                    );
-                  },
-                  childCount: lib.playlists.length,
-                ),
+                      child: Row(
+                        children: [
+                          TrackArtwork(
+                            url: pl.coverUrl ??
+                                (pl.tracks.isNotEmpty
+                                    ? pl.tracks.first.artworkUrl
+                                    : null),
+                            size: 52,
+                            borderRadius: 12,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  pl.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.bodyFont(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.inkPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    if (pl.originSource != null) ...[
+                                      SourceBadge(
+                                        source: pl.originSource!,
+                                        compact: true,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Text(
+                                      '${pl.tracks.length} tracks',
+                                      style: AppTheme.monoFont(
+                                        fontSize: 11,
+                                        color: c.inkMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              ReiconIcons.trash,
+                              size: 17,
+                              color: c.inkMuted,
+                            ),
+                            onPressed: () => ref
+                                .read(libraryControllerProvider.notifier)
+                                .deletePlaylist(pl.id),
+                          ),
+                          ReorderableDragStartListener(
+                            index: index,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              child: Icon(
+                                Icons.drag_handle_rounded,
+                                size: 20,
+                                color: c.inkMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
 
@@ -534,6 +568,9 @@ class _PlaylistDetailScreen extends ConsumerWidget {
       onRemoveTrack: (trackId) => ref
           .read(libraryControllerProvider.notifier)
           .removeTrackFromPlaylist(playlist.id, trackId),
+      onReorderTrack: (oldIndex, newIndex) => ref
+          .read(libraryControllerProvider.notifier)
+          .reorderPlaylistTracks(playlist.id, oldIndex, newIndex),
     );
   }
 }
@@ -542,11 +579,13 @@ class _TrackCollectionScreen extends ConsumerWidget {
   final String title;
   final List<Track> tracks;
   final ValueChanged<String>? onRemoveTrack;
+  final void Function(int oldIndex, int newIndex)? onReorderTrack;
 
   const _TrackCollectionScreen({
     required this.title,
     required this.tracks,
     this.onRemoveTrack,
+    this.onReorderTrack,
   });
 
   @override
@@ -650,39 +689,114 @@ class _TrackCollectionScreen extends ConsumerWidget {
                     style: AppTheme.bodyFont(color: c.inkSecondary),
                   ),
                 )
-              : ListView.separated(
-                  padding: EdgeInsets.fromLTRB(
-                    20,
-                    8,
-                    20,
-                    hasTrack ? 112 : 40,
-                  ),
-                  itemCount: tracks.length,
-                  separatorBuilder: (_, _) => Divider(
-                    height: 1,
-                    indent: 69,
-                    color: c.cardBorder.withValues(alpha: 0.5),
-                  ),
-                  itemBuilder: (context, index) {
-                    final track = tracks[index];
-                    return TrackListTile(
-                      track: track,
-                      onTap: () => ref
-                          .read(playerControllerProvider.notifier)
-                          .playTrack(track, contextQueue: tracks),
-                      trailingOverride: onRemoveTrack != null
-                          ? IconButton(
-                              icon: Icon(
-                                ReiconIcons.x,
-                                size: 17,
-                                color: c.inkMuted,
+              : onReorderTrack != null
+                  ? ReorderableListView.builder(
+                      buildDefaultDragHandles: false,
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        8,
+                        12,
+                        hasTrack ? 112 : 40,
+                      ),
+                      itemCount: tracks.length,
+                      proxyDecorator: (child, index, animation) {
+                        return Material(
+                          color: c.cardGlass,
+                          elevation: 10,
+                          shadowColor: Colors.black.withValues(alpha: 0.3),
+                          borderRadius: BorderRadius.circular(14),
+                          child: child,
+                        );
+                      },
+                      onReorderStart: (_) => HapticFeedback.mediumImpact(),
+                      onReorder: (oldIndex, newIndex) {
+                        HapticFeedback.selectionClick();
+                        onReorderTrack!(oldIndex, newIndex);
+                      },
+                      itemBuilder: (context, index) {
+                        final track = tracks[index];
+                        return Column(
+                          key: ValueKey('pl_trk_${track.id}_$index'),
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TrackListTile(
+                              track: track,
+                              onTap: () => ref
+                                  .read(playerControllerProvider.notifier)
+                                  .playTrack(track, contextQueue: tracks),
+                              trailingOverride: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (onRemoveTrack != null)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: Icon(
+                                        ReiconIcons.x,
+                                        size: 16,
+                                        color: c.inkMuted,
+                                      ),
+                                      onPressed: () => onRemoveTrack!(track.id),
+                                    ),
+                                  ReorderableDragStartListener(
+                                    index: index,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 8,
+                                      ),
+                                      child: Icon(
+                                        Icons.drag_handle_rounded,
+                                        size: 19,
+                                        color: c.inkMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              onPressed: () => onRemoveTrack!(track.id),
-                            )
-                          : null,
-                    );
-                  },
-                ),
+                            ),
+                            if (index < tracks.length - 1)
+                              Divider(
+                                height: 1,
+                                indent: 69,
+                                color: c.cardBorder.withValues(alpha: 0.5),
+                              ),
+                          ],
+                        );
+                      },
+                    )
+                  : ListView.separated(
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        8,
+                        20,
+                        hasTrack ? 112 : 40,
+                      ),
+                      itemCount: tracks.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        indent: 69,
+                        color: c.cardBorder.withValues(alpha: 0.5),
+                      ),
+                      itemBuilder: (context, index) {
+                        final track = tracks[index];
+                        return TrackListTile(
+                          track: track,
+                          onTap: () => ref
+                              .read(playerControllerProvider.notifier)
+                              .playTrack(track, contextQueue: tracks),
+                          trailingOverride: onRemoveTrack != null
+                              ? IconButton(
+                                  icon: Icon(
+                                    ReiconIcons.x,
+                                    size: 17,
+                                    color: c.inkMuted,
+                                  ),
+                                  onPressed: () => onRemoveTrack!(track.id),
+                                )
+                              : null,
+                        );
+                      },
+                    ),
           const Positioned(
             left: 0,
             right: 0,

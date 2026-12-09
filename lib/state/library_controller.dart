@@ -174,6 +174,42 @@ class LibraryController extends StateNotifier<LibraryState> {
     await _storage.savePlaylists(updated);
   }
 
+  Future<void> reorderPlaylists(int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= state.playlists.length) return;
+    var target = newIndex;
+    if (target > oldIndex) target -= 1;
+    if (target < 0 || target >= state.playlists.length || target == oldIndex) {
+      return;
+    }
+    final updated = List<UserPlaylist>.from(state.playlists);
+    final moved = updated.removeAt(oldIndex);
+    updated.insert(target, moved);
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
+  Future<void> reorderPlaylistTracks(
+    String playlistId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final updated = state.playlists.map((p) {
+      if (p.id != playlistId) return p;
+      if (oldIndex < 0 || oldIndex >= p.tracks.length) return p;
+      var target = newIndex;
+      if (target > oldIndex) target -= 1;
+      if (target < 0 || target >= p.tracks.length || target == oldIndex) {
+        return p;
+      }
+      final tracks = List<Track>.from(p.tracks);
+      final moved = tracks.removeAt(oldIndex);
+      tracks.insert(target, moved);
+      return p.copyWith(tracks: tracks);
+    }).toList();
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
   Future<void> addTrackToPlaylist(String playlistId, Track track) async {
     final updated = state.playlists.map((p) {
       if (p.id != playlistId) return p;

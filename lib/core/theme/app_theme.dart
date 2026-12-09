@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../data/models/theme_settings.dart';
 
 /// Semantic color tokens for Senritsu's Komorebi (Light) and Yoru Lo-fi (Dark) themes.
 class SenritsuColors extends ThemeExtension<SenritsuColors> {
@@ -50,17 +51,49 @@ class SenritsuColors extends ThemeExtension<SenritsuColors> {
   /// Yoru Lo-fi (夜) — Cozy rainy midnight study desk lit by a warm amber lamp.
   static const yoruDark = SenritsuColors(
     baseBg: Color(0xFF141620),
-    cardGlass: Color(0xA61E2231),
-    cardBorder: Color(0x1CF5EFE4),
+    cardGlass: Color(0xCC1E2231),
+    cardBorder: Color(0x1FF5EFE4),
     accentPrimary: Color(0xFFE5A97C), // Warm lantern amber
     accentSecondary: Color(0xFF85AD94), // Soft matcha
     accentSky: Color(0xFF939ED6), // Twilight lavender
     inkPrimary: Color(0xFFF2ECE1),
     inkSecondary: Color(0xFFB7B0A4),
     inkMuted: Color(0xFF7D7972),
-    pillBg: Color(0xE8181B27),
+    pillBg: Color(0xEB181B27),
     spotifyGreen: Color(0xFF76B68D),
     ytCoral: Color(0xFFDE7C73),
+  );
+
+  /// Matcha Pastel Light (抹茶・朝) — Warm creamy sage & sunlit Kyoto tea room.
+  static const matchaPastelLight = SenritsuColors(
+    baseBg: Color(0xFFEEF3E8),
+    cardGlass: Color(0xDCF7FAF2),
+    cardBorder: Color(0x22384A3A),
+    accentPrimary: Color(0xFF6B9B72), // Warm pastel sage green
+    accentSecondary: Color(0xFFC88B6E), // Warm hojicha peach
+    accentSky: Color(0xFF7FA39C), // Soft misty eucalyptus
+    inkPrimary: Color(0xFF1F2A21),
+    inkSecondary: Color(0xFF4F5E52),
+    inkMuted: Color(0xFF7E8E81),
+    pillBg: Color(0xF0F4F8EE),
+    spotifyGreen: Color(0xFF4D9468),
+    ytCoral: Color(0xFFC9685D),
+  );
+
+  /// Matcha Pastel Dark (抹茶・夜) — Cozy warm moss-charcoal with soft pastel sage accents.
+  static const matchaPastelDark = SenritsuColors(
+    baseBg: Color(0xFF131B16),
+    cardGlass: Color(0xD11B2620),
+    cardBorder: Color(0x22DCE8DA),
+    accentPrimary: Color(0xFFA4D1A3), // Warm pastel matcha green
+    accentSecondary: Color(0xFFDEC39B), // Warm oat cream
+    accentSky: Color(0xFF8EB8A8), // Muted celadon
+    inkPrimary: Color(0xFFEEF3EC),
+    inkSecondary: Color(0xFFB3C0B4),
+    inkMuted: Color(0xFF768779),
+    pillBg: Color(0xEB17211B),
+    spotifyGreen: Color(0xFF84C998),
+    ytCoral: Color(0xFFDF857B),
   );
 
   @override
@@ -166,15 +199,22 @@ class AppTheme {
     );
   }
 
-  static ThemeData get light => _build(
+  static ThemeData lightFor(AppPalette palette) => _build(
         brightness: Brightness.light,
-        palette: SenritsuColors.komorebiLight,
+        palette: palette == AppPalette.matchaPastel
+            ? SenritsuColors.matchaPastelLight
+            : SenritsuColors.komorebiLight,
       );
 
-  static ThemeData get dark => _build(
+  static ThemeData darkFor(AppPalette palette) => _build(
         brightness: Brightness.dark,
-        palette: SenritsuColors.yoruDark,
+        palette: palette == AppPalette.matchaPastel
+            ? SenritsuColors.matchaPastelDark
+            : SenritsuColors.yoruDark,
       );
+
+  static ThemeData get light => lightFor(AppPalette.warmAmber);
+  static ThemeData get dark => darkFor(AppPalette.warmAmber);
 
   static ThemeData _build({
     required Brightness brightness,

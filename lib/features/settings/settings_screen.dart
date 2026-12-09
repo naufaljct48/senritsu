@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:reicons/reicons.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/models/theme_settings.dart';
+import '../../data/models/track.dart';
 import '../../state/download_controller.dart';
 import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
@@ -159,6 +161,51 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 14),
+                Text(
+                  'Color Palette',
+                  style: AppTheme.bodyFont(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: c.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _PaletteTile(
+                        jpTag: AppPalette.warmAmber.japaneseTag,
+                        label: AppPalette.warmAmber.label,
+                        swatchA: const Color(0xFFF2C68D),
+                        swatchB: const Color(0xFF1A1D2B),
+                        selected: theme.palette == AppPalette.warmAmber,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          ref
+                              .read(themeControllerProvider.notifier)
+                              .setPalette(AppPalette.warmAmber);
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _PaletteTile(
+                        jpTag: AppPalette.matchaPastel.japaneseTag,
+                        label: AppPalette.matchaPastel.label,
+                        swatchA: const Color(0xFFA4D1A3),
+                        swatchB: const Color(0xFF1C2720),
+                        selected: theme.palette == AppPalette.matchaPastel,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          ref
+                              .read(themeControllerProvider.notifier)
+                              .setPalette(AppPalette.matchaPastel);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 16),
                 Text(
                   'Backdrop Style',
@@ -300,7 +347,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.musicNote, color: c.ytCoral),
+                  leading: const BrandSourceIcon(
+                    source: TrackSource.youtubeMusic,
+                    size: 22,
+                  ),
                   title: const Text('YouTube Music (Google Login)'),
                   subtitle: Text(
                     lib.ytMusicConnected
@@ -319,7 +369,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(height: 1, color: c.cardBorder),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
+                  leading: const BrandSourceIcon(
+                    source: TrackSource.spotify,
+                    size: 22,
+                  ),
                   title: const Text('Spotify Account (Auto Login)'),
                   subtitle: Text(
                     lib.spotifyConnected
@@ -494,13 +547,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'media_kit (libmpv) • Local Cache Proxy + iOS Background',
                   ),
                 ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: SvgPicture.asset(
+                    'assets/icons/github.svg',
+                    width: 21,
+                    height: 21,
+                    colorFilter: ColorFilter.mode(
+                      c.inkPrimary,
+                      BlendMode.srcIn,
+                    ),
+                  ),
+                  title: const Text('GitHub Repository'),
+                  subtitle: const Text('github.com/naufaljct48/senritsu'),
+                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
+                  onTap: () async {
+                    HapticFeedback.lightImpact();
+                    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+                    try {
+                      await InAppBrowser.openWithSystemBrowser(
+                        url: WebUri(repoUrl),
+                      );
+                    } catch (_) {
+                      await Clipboard.setData(const ClipboardData(text: repoUrl));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Link GitHub disalin: $repoUrl'),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                  onLongPress: () async {
+                    HapticFeedback.selectionClick();
+                    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+                    await Clipboard.setData(const ClipboardData(text: repoUrl));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Link GitHub disalin ke clipboard!'),
+                        ),
+                      );
+                    }
+                  },
+                ),
               ],
             ),
           ),
           const SizedBox(height: 18),
           Center(
             child: Text(
-              'Senritsu 旋律  •  v0.1.6',
+              'Senritsu 旋律  •  v0.1.7',
               style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
             ),
           ),
@@ -645,7 +744,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
+              leading: const BrandSourceIcon(
+                source: TrackSource.spotify,
+                size: 20,
+              ),
               title: Text(
                 (lib.spotifyConnected || lib.spotifySpDc != null)
                     ? 'Ganti Akun / Login Ulang Spotify'
@@ -943,6 +1045,87 @@ class _ModeTile extends StatelessWidget {
             Text(
               sub,
               style: AppTheme.monoFont(fontSize: 10, color: c.inkMuted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PaletteTile extends StatelessWidget {
+  final String jpTag;
+  final String label;
+  final Color swatchA;
+  final Color swatchB;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _PaletteTile({
+    required this.jpTag,
+    required this.label,
+    required this.swatchA,
+    required this.swatchB,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accentPrimary.withValues(alpha: 0.18)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(
+            color: selected ? c.accentPrimary : c.cardBorder,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [swatchA, swatchB],
+                ),
+                border: Border.all(
+                  color: selected ? c.accentPrimary : c.cardBorder,
+                  width: 1.2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.bodyFont(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: selected ? c.accentPrimary : c.inkPrimary,
+                    ),
+                  ),
+                  Text(
+                    jpTag,
+                    style: AppTheme.monoFont(fontSize: 10, color: c.inkMuted),
+                  ),
+                ],
+              ),
             ),
           ],
         ),

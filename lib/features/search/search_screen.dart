@@ -73,14 +73,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         futures.add(innerTube.searchSongs(query, limit: 15));
       }
       if (_filter == _SearchFilter.all || _filter == _SearchFilter.spotify) {
-        if (spDc != null && spDc.isNotEmpty) {
-          futures.add(spotify.searchTracks(query, spDc: spDc, limit: 12));
-        } else if (_filter == _SearchFilter.spotify) {
-          setState(() {
-            _statusMessage =
-                'Untuk search katalog Spotify langsung, isi cookie sp_dc di Settings — atau paste link lagu/playlist Spotify langsung di sini!';
-          });
-        }
+        futures.add(spotify.searchTracks(query, spDc: spDc, limit: 12));
       }
 
       final batches = await Future.wait(futures);
@@ -259,12 +252,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     const SizedBox(width: 8),
                     _FilterChip(
                       label: 'YT Music',
+                      brandSource: TrackSource.youtubeMusic,
                       selected: _filter == _SearchFilter.ytMusic,
                       onTap: () => _setFilter(_SearchFilter.ytMusic),
                     ),
                     const SizedBox(width: 8),
                     _FilterChip(
                       label: spConnected ? 'Spotify ✓' : 'Spotify',
+                      brandSource: TrackSource.spotify,
                       selected: _filter == _SearchFilter.spotify,
                       onTap: () => _setFilter(_SearchFilter.spotify),
                     ),
@@ -392,11 +387,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
 class _FilterChip extends StatelessWidget {
   final String label;
+  final TrackSource? brandSource;
   final bool selected;
   final VoidCallback onTap;
 
   const _FilterChip({
     required this.label,
+    this.brandSource,
     required this.selected,
     required this.onTap,
   });
@@ -408,7 +405,7 @@ class _FilterChip extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
         decoration: BoxDecoration(
           color: selected ? c.accentPrimary : c.cardGlass,
           borderRadius: BorderRadius.circular(14),
@@ -416,15 +413,24 @@ class _FilterChip extends StatelessWidget {
             color: selected ? c.accentPrimary : c.cardBorder,
           ),
         ),
-        child: Text(
-          label,
-          style: AppTheme.bodyFont(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: selected
-                ? (context.isDarkTheme ? const Color(0xFF141620) : Colors.white)
-                : c.inkSecondary,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (brandSource != null) ...[
+              BrandSourceIcon(source: brandSource!, size: 14),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: AppTheme.bodyFont(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: selected
+                    ? (context.isDarkTheme ? const Color(0xFF141620) : Colors.white)
+                    : c.inkSecondary,
+              ),
+            ),
+          ],
         ),
       ),
     );

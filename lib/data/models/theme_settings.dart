@@ -1,5 +1,22 @@
 import 'package:flutter/material.dart';
 
+enum AppPalette {
+  warmAmber,
+  matchaPastel,
+}
+
+extension AppPaletteMeta on AppPalette {
+  String get label => switch (this) {
+        AppPalette.warmAmber => 'Yoru / Komorebi',
+        AppPalette.matchaPastel => 'Matcha Pastel',
+      };
+
+  String get japaneseTag => switch (this) {
+        AppPalette.warmAmber => '琥珀',
+        AppPalette.matchaPastel => '抹茶',
+      };
+}
+
 enum BackgroundStyle {
   albumFluid,
   matchaRain,
@@ -85,6 +102,7 @@ extension BackgroundStyleMeta on BackgroundStyle {
 
 class ThemeSettings {
   final ThemeMode themeMode;
+  final AppPalette palette;
   final BackgroundStyle backgroundStyle;
   final String? customPhotoPath;
   final double backgroundBlur;
@@ -95,6 +113,7 @@ class ThemeSettings {
 
   const ThemeSettings({
     this.themeMode = ThemeMode.dark,
+    this.palette = AppPalette.warmAmber,
     this.backgroundStyle = BackgroundStyle.albumFluid,
     this.customPhotoPath,
     this.backgroundBlur = 18.0,
@@ -106,6 +125,7 @@ class ThemeSettings {
 
   ThemeSettings copyWith({
     ThemeMode? themeMode,
+    AppPalette? palette,
     BackgroundStyle? backgroundStyle,
     String? customPhotoPath,
     bool clearCustomPhoto = false,
@@ -117,6 +137,7 @@ class ThemeSettings {
   }) {
     return ThemeSettings(
       themeMode: themeMode ?? this.themeMode,
+      palette: palette ?? this.palette,
       backgroundStyle: backgroundStyle ?? this.backgroundStyle,
       customPhotoPath:
           clearCustomPhoto ? null : (customPhotoPath ?? this.customPhotoPath),
@@ -130,6 +151,7 @@ class ThemeSettings {
 
   Map<String, dynamic> toJson() => {
         'themeMode': themeMode.name,
+        'palette': palette.name,
         'backgroundStyle': backgroundStyle.name,
         'customPhotoPath': customPhotoPath,
         'backgroundBlur': backgroundBlur,
@@ -143,6 +165,10 @@ class ThemeSettings {
         themeMode: ThemeMode.values.firstWhere(
           (m) => m.name == json['themeMode'],
           orElse: () => ThemeMode.dark,
+        ),
+        palette: AppPalette.values.firstWhere(
+          (p) => p.name == json['palette'],
+          orElse: () => AppPalette.warmAmber,
         ),
         backgroundStyle: BackgroundStyle.values.firstWhere(
           (b) => b.name == json['backgroundStyle'],

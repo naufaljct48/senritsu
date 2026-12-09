@@ -20,6 +20,11 @@ class ThemeController extends StateNotifier<ThemeSettings> {
     await _storage.saveThemeSettings(state);
   }
 
+  Future<void> setPalette(AppPalette palette) async {
+    state = state.copyWith(palette: palette);
+    await _storage.saveThemeSettings(state);
+  }
+
   Future<void> setBackgroundStyle(BackgroundStyle style) async {
     state = state.copyWith(backgroundStyle: style);
     await _storage.saveThemeSettings(state);

@@ -3,6 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:reicons/reicons.dart';
 import '../theme/app_theme.dart';
 import 'bounce_tap.dart';
@@ -37,36 +38,40 @@ class GlassCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(14),
     this.borderRadius = 20,
-    this.blur = 14,
+    this.blur = 0,
     this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
-    final body = ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: c.cardGlass,
-            borderRadius: BorderRadius.circular(borderRadius),
-            border: Border.all(color: c.cardBorder, width: 1),
-          ),
-          child: child,
-        ),
+    Widget content = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: c.cardGlass,
+        borderRadius: BorderRadius.circular(borderRadius),
+        border: Border.all(color: c.cardBorder, width: 1),
       ),
+      child: child,
     );
 
-    if (onTap == null) return body;
+    if (blur > 0) {
+      content = ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+          child: content,
+        ),
+      );
+    }
+
+    if (onTap == null) return content;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(borderRadius),
-        child: body,
+        child: content,
       ),
     );
   }
@@ -99,6 +104,7 @@ class TrackArtwork extends StatelessWidget {
             ? CachedNetworkImage(
                 imageUrl: url!,
                 fit: BoxFit.cover,
+                memCacheWidth: (size * 2.5).round().clamp(96, 480),
                 errorWidget: (_, _, _) => Icon(
                   ReiconIcons.musicNote,
                   color: c.accentPrimary,
@@ -117,6 +123,30 @@ class TrackArtwork extends StatelessWidget {
       image = Hero(tag: heroTag!, child: image);
     }
     return image;
+  }
+}
+
+/// Official brand vector icon sourced from `thesvg.org` (YouTube Music & Spotify).
+class BrandSourceIcon extends StatelessWidget {
+  final TrackSource source;
+  final double size;
+
+  const BrandSourceIcon({
+    super.key,
+    required this.source,
+    this.size = 16,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = source == TrackSource.spotify
+        ? 'assets/icons/spotify.svg'
+        : 'assets/icons/youtube_music.svg';
+    return SvgPicture.asset(
+      asset,
+      width: size,
+      height: size,
+    );
   }
 }
 
@@ -145,16 +175,23 @@ class SourceBadge extends StatelessWidget {
         vertical: compact ? 1.5 : 3,
       ),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
+        color: color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(6),
       ),
-      child: Text(
-        label,
-        style: AppTheme.monoFont(
-          fontSize: compact ? 9 : 10.5,
-          fontWeight: FontWeight.w600,
-          color: color,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          BrandSourceIcon(source: source, size: compact ? 10.5 : 13),
+          SizedBox(width: compact ? 3.5 : 5),
+          Text(
+            label,
+            style: AppTheme.monoFont(
+              fontSize: compact ? 9 : 10.5,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -179,9 +216,11 @@ class TrackListTile extends ConsumerWidget {
     final isPlayingThis =
         ref.watch(playerControllerProvider.select((s) => s.currentTrack?.id)) ==
             track.id;
-    final dlState = ref.watch(downloadControllerProvider);
-    final isOffline = dlState.isDownloaded(track);
-    final isDownloading = dlState.isDownloading(track);
+    final (isOffline, isDownloading) = ref.watch(
+      downloadControllerProvider.select(
+        (d) => (d.isDownloaded(track), d.isDownloading(track)),
+      ),
+    );
     final romanizedTitle = watchRomanizedTitle(
       ref,
       track.title,

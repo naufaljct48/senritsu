@@ -188,6 +188,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           imageUrl: track.artworkUrl!,
                           fit: BoxFit.cover,
                           alignment: Alignment.topCenter,
+                          memCacheWidth: 800,
                         ),
                       const DecoratedBox(
                         decoration: BoxDecoration(
@@ -932,9 +933,11 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
         maxChildSize: 0.90,
         builder: (_, scrollCtrl) => Consumer(
           builder: (context, ref, _) {
-            final p = ref.watch(playerControllerProvider);
-            final hasUpNext = p.currentIndex >= 0 &&
-                p.currentIndex < p.queue.length - 1;
+            final (queue, currentIndex) = ref.watch(
+              playerControllerProvider.select((s) => (s.queue, s.currentIndex)),
+            );
+            final hasUpNext = currentIndex >= 0 &&
+                currentIndex < queue.length - 1;
             return Column(
               children: [
                 const SizedBox(height: 10),
@@ -961,7 +964,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             ),
                           ),
                           Text(
-                            '${p.queue.length} tracks • tahan & geser ≡ untuk atur urutan',
+                            '${queue.length} tracks • tahan & geser ≡ untuk atur urutan',
                             style: AppTheme.bodyFont(
                               fontSize: 11,
                               color: c.inkMuted,
@@ -995,7 +998,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                     scrollController: scrollCtrl,
                     buildDefaultDragHandles: false,
                     padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
-                    itemCount: p.queue.length,
+                    itemCount: queue.length,
                     proxyDecorator: (child, index, animation) {
                       return Material(
                         color: c.cardGlass,
@@ -1013,8 +1016,8 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           .reorderQueue(oldIndex, newIndex);
                     },
                     itemBuilder: (_, idx) {
-                      final item = p.queue[idx];
-                      final isCurrent = idx == p.currentIndex;
+                      final item = queue[idx];
+                      final isCurrent = idx == currentIndex;
                       final rom = watchRomanizedTitle(
                         ref,
                         item.title,

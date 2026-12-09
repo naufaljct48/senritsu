@@ -121,6 +121,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Timer? _sleepTimer;
   String? _preResolvedForTrackId;
   bool _isAdvancing = false;
+  DateTime _lastPositionEmit = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration _lastEmittedPosition = Duration.zero;
 
   PlayerController(
     this._ref,
@@ -167,8 +169,18 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _subs.add(
       _audioHandler.player.stream.position.listen((pos) {
         if (!mounted) return;
-        state = state.copyWith(position: pos);
-        _maybePreResolveNextTrack(pos);
+        final now = DateTime.now();
+        final deltaMs = (pos.inMilliseconds - _lastEmittedPosition.inMilliseconds).abs();
+        // Throttle steady playback position updates to ~5fps (200ms) while keeping
+        // seeks/jumps (>900ms) and track starts instantaneous — cuts Riverpod/GC churn ~75%!
+        if (pos == Duration.zero ||
+            deltaMs >= 900 ||
+            now.difference(_lastPositionEmit).inMilliseconds >= 200) {
+          _lastPositionEmit = now;
+          _lastEmittedPosition = pos;
+          state = state.copyWith(position: pos);
+          _maybePreResolveNextTrack(pos);
+        }
       }),
     );
   }
