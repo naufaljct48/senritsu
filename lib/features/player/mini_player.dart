@@ -168,18 +168,23 @@ class _MiniPlayerProgressBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.senritsu;
-    final (position, duration) = ref.watch(
-      playerControllerProvider.select((s) => (s.position, s.duration)),
+    // Whole seconds are plenty of resolution for a ~2 px bar.
+    final (positionSec, duration) = ref.watch(
+      playerControllerProvider.select(
+        (s) => (s.position.inSeconds, s.duration),
+      ),
     );
     final progress = duration.inMilliseconds > 0
-        ? (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0)
+        ? (positionSec * 1000 / duration.inMilliseconds).clamp(0.0, 1.0)
         : 0.0;
 
-    return LinearProgressIndicator(
-      value: progress,
-      minHeight: 2.2,
-      backgroundColor: c.inkMuted.withValues(alpha: 0.14),
-      valueColor: AlwaysStoppedAnimation<Color>(c.accentPrimary),
+    return RepaintBoundary(
+      child: LinearProgressIndicator(
+        value: progress,
+        minHeight: 2.2,
+        backgroundColor: c.inkMuted.withValues(alpha: 0.14),
+        valueColor: AlwaysStoppedAnimation<Color>(c.accentPrimary),
+      ),
     );
   }
 }

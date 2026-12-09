@@ -10,6 +10,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../data/models/theme_settings.dart';
 import '../../data/models/track.dart';
+import '../../data/services/network_type.dart';
 import '../../state/download_controller.dart';
 import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
@@ -29,11 +30,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final ImagePicker _picker = ImagePicker();
   int _cacheBytes = 0;
   int _cacheTracks = 0;
+  NetworkKind? _network;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
     super.initState();
     _refreshCacheStats();
+    _refreshNetwork();
+    _lifecycle = AppLifecycleListener(onResume: _refreshNetwork);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refreshNetwork() async {
+    final kind = await currentNetworkKind(fresh: true);
+    if (mounted) setState(() => _network = kind);
   }
 
   Future<void> _refreshCacheStats() async {
@@ -57,7 +73,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal memilih foto: $e')),
+          SnackBar(content: Text("Couldn't pick photo: $e")),
         );
       }
     }
@@ -268,8 +284,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       icon: const Icon(ReiconIcons.image, size: 15),
                       label: Text(
                         theme.customPhotoPath != null
-                            ? 'Ganti Foto Galeri'
-                            : 'Pilih Foto Galeri',
+                            ? 'Change Gallery Photo'
+                            : 'Pick Gallery Photo',
                       ),
                     ),
                     if (theme.customPhotoPath != null) ...[
@@ -354,8 +370,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text('YouTube Music (Google Login)'),
                   subtitle: Text(
                     lib.ytMusicConnected
-                        ? 'Connected (${lib.ytMusicAccountName ?? "Google Account"}) — personal feed & playlists aktif'
-                        : 'Tap untuk login Google langsung di app (feed & playlist YT Music)',
+                        ? 'Connected (${lib.ytMusicAccountName ?? "Google Account"}) — personal feed & playlists on'
+                        : 'Tap to sign in with Google in the app (YT Music feed & playlists)',
                   ),
                   trailing: lib.ytMusicConnected
                       ? Icon(
@@ -376,8 +392,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text('Spotify Account (Auto Login)'),
                   subtitle: Text(
                     lib.spotifyConnected
-                        ? 'Connected (${lib.spotifyAccountName ?? "Spotify"}) — search & playlists aktif'
-                        : 'Tap untuk login Spotify langsung (token & sp_dc otomatis)',
+                        ? 'Connected (${lib.spotifyAccountName ?? "Spotify"}) — search & playlists on'
+                        : 'Tap to sign in to Spotify (token & sp_dc set up automatically)',
                   ),
                   trailing: lib.spotifyConnected
                       ? Icon(
@@ -394,11 +410,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   secondary: Icon(ReiconIcons.radio, color: c.accentPrimary),
                   title: const Text('YT Music Auto-Queue (Radio)'),
                   subtitle: const Text(
-                    'Otomatis lanjut ke lagu se-vibe saat antrian habis',
+                    'Keeps playing similar tracks when the queue runs out',
                   ),
                   value: theme.autoQueueEnabled,
                   onChanged: (v) =>
                       ref.read(themeControllerProvider.notifier).setAutoQueue(v),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.signal, color: c.accentPrimary),
+                  title: const Text('Data Saver'),
+                  subtitle: Text(
+                    'Lower-bitrate audio (about 0.4 MB/min) to save data'
+                    '${_network == null ? '' : ' • Now: ${_network == NetworkKind.cellular ? 'Cellular' : 'Wi-Fi'}'}',
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      for (final (mode, label) in const [
+                        (DataSaverMode.off, 'Off'),
+                        (DataSaverMode.cellularOnly, 'Cellular'),
+                        (DataSaverMode.always, 'Always'),
+                      ])
+                        Expanded(
+                          child: _ChoiceChip(
+                            label: label,
+                            selected: theme.dataSaverMode == mode,
+                            onTap: () => ref
+                                .read(themeControllerProvider.notifier)
+                                .setDataSaverMode(mode),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(ReiconIcons.video, color: c.accentPrimary),
+                  title: const Text('Video Fallback'),
+                  subtitle: const Text(
+                    'Off: audio only. On: tracks with no audio-only stream '
+                    'play from the video file (uses more data)',
+                  ),
+                  value: theme.allowVideoFallback,
+                  onChanged: (v) => ref
+                      .read(themeControllerProvider.notifier)
+                      .setAllowVideoFallback(v),
                 ),
                 Divider(height: 1, color: c.cardBorder),
                 SwitchListTile(
@@ -406,7 +467,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   secondary: Icon(ReiconIcons.text, color: c.accentSecondary),
                   title: const Text('Romanize Titles & Lyrics'),
                   subtitle: const Text(
-                    'Tampilkan Romaji (JP), Hangul (KR), & Pinyin (CN) otomatis',
+                    'Show Romaji (JP), Hangul (KR) & Pinyin (CN) automatically',
                   ),
                   value: theme.showRomanized,
                   onChanged: (v) => ref
@@ -419,7 +480,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   leading: Icon(ReiconIcons.hardDrive, color: c.accentSecondary),
                   title: const Text('Stream Cache (Auto-LRU)'),
                   subtitle: Text(
-                    '$_cacheTracks lagu ($cacheMb MB / ${theme.maxStreamCacheMb >= 1024 ? "${(theme.maxStreamCacheMb / 1024).toStringAsFixed(0)} GB" : "${theme.maxStreamCacheMb} MB"}) • Tidak menghapus Offline Downloads',
+                    '$_cacheTracks track${_cacheTracks == 1 ? '' : 's'} ($cacheMb MB / ${theme.maxStreamCacheMb >= 1024 ? "${(theme.maxStreamCacheMb / 1024).toStringAsFixed(0)} GB" : "${theme.maxStreamCacheMb} MB"}) • Offline Downloads are kept',
                   ),
                   trailing: TextButton(
                     onPressed: () async {
@@ -429,7 +490,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
                             content: Text(
-                              'Stream cache dibersihkan! (Offline Downloads tetap aman)',
+                              'Stream Cache cleared. Offline Downloads were kept.',
                             ),
                           ),
                         );
@@ -442,45 +503,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Row(
                     children: [
-                      for (final mb in [250, 500, 1024, 2048]) ...[
+                      for (final mb in [250, 500, 1024, 2048])
                         Expanded(
-                          child: GestureDetector(
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              ref
-                                  .read(themeControllerProvider.notifier)
-                                  .setMaxStreamCacheMb(mb);
-                            },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 200),
-                              margin: const EdgeInsets.symmetric(horizontal: 3),
-                              padding: const EdgeInsets.symmetric(vertical: 7),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: theme.maxStreamCacheMb == mb
-                                    ? c.accentPrimary.withValues(alpha: 0.22)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: theme.maxStreamCacheMb == mb
-                                      ? c.accentPrimary
-                                      : c.cardBorder,
-                                ),
-                              ),
-                              child: Text(
-                                mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB',
-                                style: AppTheme.monoFont(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: theme.maxStreamCacheMb == mb
-                                      ? c.accentPrimary
-                                      : c.inkSecondary,
-                                ),
-                              ),
-                            ),
+                          child: _ChoiceChip(
+                            label: mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB',
+                            selected: theme.maxStreamCacheMb == mb,
+                            onTap: () => ref
+                                .read(themeControllerProvider.notifier)
+                                .setMaxStreamCacheMb(mb),
                           ),
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -492,9 +524,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(ReiconIcons.download, color: c.accentPrimary),
-                      title: const Text('Offline Downloads (Permanen)'),
+                      title: const Text('Offline Downloads (Permanent)'),
                       subtitle: Text(
-                        '${dl.downloadedKeys.length} lagu tersimpan ($dlMb MB) • Anti auto-clear',
+                        '${dl.downloadedKeys.length} track${dl.downloadedKeys.length == 1 ? '' : 's'} saved ($dlMb MB) • Never auto-cleared',
                       ),
                       trailing: dl.downloadedKeys.isEmpty
                           ? null
@@ -510,7 +542,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(ReiconIcons.server, color: c.accentSky),
                   title: const Text('Piped Fallback Instances'),
-                  subtitle: Text('${lib.pipedInstances.length} instances aktif'),
+                  subtitle: Text('${lib.pipedInstances.length} active instance${lib.pipedInstances.length == 1 ? '' : 's'}'),
                   trailing: const Icon(ReiconIcons.chevronRight, size: 18),
                   onTap: () => _showPipedInstancesDialog(context),
                 ),
@@ -521,8 +553,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text('Anonymous PoToken (Anti-403)'),
                   subtitle: Text(
                     ref.read(innerTubeServiceProvider).hasActivePoToken
-                        ? 'Active ✓ (Incognito WebView, tanpa login Google)'
-                        : 'Otomatis dibuat saat play (0% risiko akun Google)',
+                        ? 'Active ✓ (Incognito WebView, no Google sign-in)'
+                        : 'Created on play (no risk to your Google account)',
                   ),
                   trailing: TextButton(
                     onPressed: () {
@@ -530,7 +562,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       setState(() {});
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('PoToken di-reset — akan dibuat baru saat play berikutnya.'),
+                          content: Text('PoToken reset. A new one will be made on next play.'),
                         ),
                       );
                     },
@@ -574,7 +606,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Link GitHub disalin: $repoUrl'),
+                            content: Text('GitHub link copied: $repoUrl'),
                           ),
                         );
                       }
@@ -587,7 +619,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Link GitHub disalin ke clipboard!'),
+                          content: Text('GitHub link copied to clipboard.'),
                         ),
                       );
                     }
@@ -599,7 +631,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 18),
           Center(
             child: Text(
-              'Senritsu 旋律  •  v0.1.7',
+              'Senritsu 旋律  •  v0.1.8',
               style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
             ),
           ),
@@ -634,8 +666,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           children: [
             ListTile(
               leading: Icon(ReiconIcons.refresh, color: c.ytCoral),
-              title: const Text('Sync YT Music Playlists Sekarang'),
-              subtitle: const Text('Tarik Liked Music & playlist akun Google lo'),
+              title: const Text('Sync YT Music Playlists Now'),
+              subtitle: const Text('Pull Liked Music & playlists from your Google account'),
               onTap: () async {
                 Navigator.pop(ctx);
                 final count = await ref
@@ -646,7 +678,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(
-                        'Sinkron $count playlist YT Music & personal Home feed selesai!',
+                        'Synced $count YT Music playlist${count == 1 ? '' : 's'} and your Home feed.',
                       ),
                     ),
                   );
@@ -655,9 +687,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             ListTile(
               leading: Icon(ReiconIcons.login, color: c.accentPrimary),
-              title: const Text('Ganti / Login Ulang Akun Google'),
+              title: const Text('Switch Google Account'),
               subtitle: const Text(
-                'Hapus session lama dulu agar bisa pilih akun lain',
+                'Clears the old session so you can pick another account',
               ),
               onTap: () async {
                 Navigator.pop(ctx);
@@ -677,7 +709,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
-                      content: Text('Logout Google / YT Music selesai.'),
+                      content: Text('Signed out of Google / YT Music.'),
                     ),
                   );
                 }
@@ -716,7 +748,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Google / YT Music connected! Home personal aktif ($count playlist tersinkron).',
+              'Google / YT Music connected. Personal Home on ($count playlist${count == 1 ? '' : 's'} synced).',
             ),
           ),
         );
@@ -724,7 +756,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } else if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Gagal verifikasi session Google — coba login ulang ya.'),
+          content: Text("Couldn't verify the Google session. Try signing in again."),
         ),
       );
     }
@@ -750,13 +782,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               title: Text(
                 (lib.spotifyConnected || lib.spotifySpDc != null)
-                    ? 'Ganti Akun / Login Ulang Spotify'
-                    : 'Login Spotify di App (Otomatis)',
+                    ? 'Switch Spotify Account'
+                    : 'Sign In to Spotify (Auto)',
               ),
               subtitle: Text(
                 (lib.spotifyConnected || lib.spotifySpDc != null)
-                    ? 'Bersihkan cookie lama & login ulang dengan akun Spotify lo'
-                    : 'Login biasa — token & sp_dc otomatis diambil tanpa copas manual',
+                    ? 'Clear old cookies & sign in again with your Spotify account'
+                    : 'Normal sign-in. Token & sp_dc are fetched for you, no copy-paste',
               ),
               onTap: () async {
                 Navigator.pop(ctx);
@@ -770,7 +802,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             if (lib.spotifyConnected)
               ListTile(
                 leading: Icon(ReiconIcons.refresh, color: c.spotifyGreen),
-                title: const Text('Sync Playlist Spotify Sekarang'),
+                title: const Text('Sync Spotify Playlists Now'),
                 onTap: () async {
                   Navigator.pop(ctx);
                   final count = await ref
@@ -779,7 +811,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Sinkron $count playlist Spotify selesai!'),
+                        content: Text('Synced $count Spotify playlist${count == 1 ? '' : 's'}.'),
                       ),
                     );
                   }
@@ -787,7 +819,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ListTile(
               leading: Icon(ReiconIcons.key, color: c.inkSecondary),
-              title: const Text('Paste sp_dc Manual (Opsional)'),
+              title: const Text('Paste sp_dc Manually (Optional)'),
               onTap: () {
                 Navigator.pop(ctx);
                 _showSpotifyCookieDialog(context);
@@ -805,7 +837,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       .saveSpotifySpDc(null);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Logout Spotify selesai.')),
+                      const SnackBar(content: Text('Signed out of Spotify.')),
                     );
                   }
                 },
@@ -842,7 +874,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Spotify connected! ($count playlist pribadi tersinkron).',
+              'Spotify connected. $count personal playlist${count == 1 ? '' : 's'} synced.',
             ),
           ),
         );
@@ -851,7 +883,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Cookie sp_dc terambil tapi gagal verifikasi — coba login ulang ya.',
+            "Got the sp_dc cookie but couldn't verify it. Try signing in again.",
           ),
         ),
       );
@@ -871,7 +903,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Ambil value cookie "sp_dc" dari open.spotify.com (DevTools → Application → Cookies) untuk search Spotify & sync playlist pribadi.',
+              'Copy the "sp_dc" cookie value from open.spotify.com (DevTools → Application → Cookies) to enable Spotify search & personal playlist sync.',
               style: TextStyle(fontSize: 12.5),
             ),
             const SizedBox(height: 12),
@@ -906,8 +938,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   SnackBar(
                     content: Text(
                       ok
-                          ? 'Spotify connected! Search & playlist sync siap.'
-                          : 'Cookie tersimpan tapi gagal verifikasi — cek sp_dc-nya ya.',
+                          ? 'Spotify connected. Search & playlist sync ready.'
+                          : "Cookie saved but couldn't be verified. Check your sp_dc.",
                     ),
                   ),
                 );
@@ -924,14 +956,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Semua Offline Downloads?'),
+        title: const Text('Delete All Offline Downloads?'),
         content: const Text(
-          'Semua lagu & playlist yang tersimpan permanen untuk mode offline akan dihapus dari penyimpanan HP.',
+          'All tracks & playlists saved for offline use will be deleted from your device.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
+            child: const Text('Cancel'),
           ),
           FilledButton(
             onPressed: () async {
@@ -942,12 +974,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(
-                    content: Text('Semua Offline Downloads berhasil dihapus.'),
+                    content: Text('All Offline Downloads deleted.'),
                   ),
                 );
               }
             },
-            child: const Text('Hapus'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -966,7 +998,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           controller: ctrl,
           maxLines: 5,
           decoration: const InputDecoration(
-            hintText: 'Satu URL per baris',
+            hintText: 'One URL per line',
             border: OutlineInputBorder(),
           ),
         ),
@@ -987,6 +1019,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: const Text('Save'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Equal-width option chip (stream cache size, data saver mode).
+class _ChoiceChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ChoiceChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accentPrimary.withValues(alpha: 0.22)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? c.accentPrimary : c.cardBorder,
+          ),
+        ),
+        child: Text(
+          label,
+          style: AppTheme.monoFont(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: selected ? c.accentPrimary : c.inkSecondary,
+          ),
+        ),
       ),
     );
   }

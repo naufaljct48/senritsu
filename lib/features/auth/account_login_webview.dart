@@ -85,9 +85,9 @@ class _AccountLoginWebViewState extends State<AccountLoginWebView> {
 
   String get _statusHint => switch (widget.mode) {
         AccountLoginMode.googleYtMusic =>
-          'Login akun Google — otomatis kembali setelah masuk YT Music',
+          'Sign in to Google — returns automatically once YT Music opens',
         AccountLoginMode.spotify =>
-          'Login akun Spotify — token & sp_dc otomatis terverifikasi',
+          'Sign in to Spotify — token & sp_dc are verified automatically',
       };
 
   /// Clean modern Safari / Chrome mobile UA (never includes Android `; wv)` so
@@ -205,7 +205,7 @@ class _AccountLoginWebViewState extends State<AccountLoginWebView> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Session dibersihkan — silakan login dengan akun baru.'),
+          content: Text('Session cleared — sign in with another account.'),
         ),
       );
     }
@@ -327,8 +327,8 @@ class _AccountLoginWebViewState extends State<AccountLoginWebView> {
           SnackBar(
             content: Text(
               widget.mode == AccountLoginMode.googleYtMusic
-                  ? 'Session Google belum terdeteksi — selesaikan login sampai halaman YT Music terbuka.'
-                  : 'Session Spotify belum terdeteksi — selesaikan login sampai Open Spotify terbuka.',
+                  ? 'No Google session yet — finish signing in until YT Music opens.'
+                  : 'No Spotify session yet — finish signing in until Open Spotify loads.',
             ),
           ),
         );
@@ -380,14 +380,14 @@ class _AccountLoginWebViewState extends State<AccountLoginWebView> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Ganti Akun (Clear Session)',
+            tooltip: 'Switch Account (Clear Session)',
             icon: Icon(Icons.restart_alt_rounded, color: c.inkSecondary),
             onPressed: _resetAndReloadLogin,
           ),
           TextButton(
             onPressed: () => _tryCaptureSession(manual: true),
             child: Text(
-              'Selesai',
+              'Done',
               style: AppTheme.bodyFont(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,

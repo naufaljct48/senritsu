@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/theme_settings.dart';
 
@@ -9,10 +9,11 @@ import '../../data/models/theme_settings.dart';
 /// - Isolates shader repaints inside a `RepaintBoundary` driven by a `ChangeNotifier`
 ///   so `widget.child` is NEVER rebuilt by background frames!
 /// - When `animate == false` (browse tabs: Home/Search/Library/Settings), smoothly
-///   transitions colors over ~700ms when tracks/themes change, then STOPS the ticker
+///   transitions colors over ~700ms when tracks/themes change, then STOPS the timer
 ///   completely (0% idle GPU & 0 frame drops while scrolling!).
 /// - When `animate == true` (Full Player), runs gentle ambient motion capped at ~15fps
-///   and pauses automatically whenever the app goes to background or custom photo is active.
+///   and pauses automatically whenever the app goes to background, the subtree's
+///   [TickerMode] is disabled, or custom photo is active.
 class FluidBackground extends StatefulWidget {
   final List<Color> colors;
   final BackgroundStyle style;
@@ -48,15 +49,27 @@ class _FluidPaintNotifier extends ChangeNotifier {
 }
 
 class _FluidBackgroundState extends State<FluidBackground>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with WidgetsBindingObserver {
   static ui.FragmentProgram? _sharedProgram;
 
+  // Ambient paint rate (~16 fps) and color-transition paint rate (~30 fps).
+  static const _ambientInterval = Duration(milliseconds: 64);
+  static const _transitionInterval = Duration(milliseconds: 32);
+  // Shader time advances one 60 Hz frame per paint interval; the ambient
+  // motion speed of fluid_mesh.frag is tuned to that rate.
+  static const _shaderSecPerInterval = 1 / 60;
+
   late final _FluidPaintNotifier _paintNotifier;
-  late final Ticker _ticker;
-  double _lastTickSec = 0;
-  double _lastPaintedSec = -1;
+  // A one-shot Timer instead of a vsync Ticker: an active Ticker asks the
+  // engine for a frame on every vsync even when the paint itself is throttled,
+  // so the timer only schedules frames at the paint rate. Unlike a Ticker it
+  // is not muted by TickerMode, so [_tickerModeEnabled] is checked by hand.
+  Timer? _timer;
+  Duration _interval = _ambientInterval;
+  final Stopwatch _sinceLastPaint = Stopwatch();
   bool _hasValidCustomPhoto = false;
   bool _appResumed = true;
+  bool _tickerModeEnabled = true;
 
   @override
   void initState() {
@@ -65,8 +78,12 @@ class _FluidBackgroundState extends State<FluidBackground>
     _paintNotifier = _FluidPaintNotifier(widget.colors);
     _checkCustomPhotoAsync();
     _loadShader();
+  }
 
-    _ticker = createTicker(_onTick);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
     _syncTickerState();
   }
 
@@ -106,35 +123,48 @@ class _FluidBackgroundState extends State<FluidBackground>
   }
 
   void _syncTickerState() {
-    final needTicker =
-        _appResumed && !_hasValidCustomPhoto && (widget.animate || !_colorsConverged());
+    // Hidden (e.g. offstage under an opaque route): jump straight to the new
+    // palette so it is already in place when the subtree is shown again.
+    if (!_tickerModeEnabled && !_colorsConverged()) {
+      for (int i = 0; i < 4; i++) {
+        _paintNotifier.colors[i] = widget.colors[i % widget.colors.length];
+      }
+      _paintNotifier.tick();
+    }
+    final needTicker = _appResumed &&
+        _tickerModeEnabled &&
+        !_hasValidCustomPhoto &&
+        (widget.animate || !_colorsConverged());
     if (needTicker) {
-      if (!_ticker.isActive) {
-        _lastTickSec = 0;
-        _lastPaintedSec = -1;
-        _ticker.start();
+      if (_timer == null) {
+        _sinceLastPaint
+          ..reset()
+          ..start();
+        _scheduleNext();
       }
     } else {
-      if (_ticker.isActive) {
-        _ticker.stop();
-      }
+      _stopTimer();
     }
   }
 
-  void _onTick(Duration elapsed) {
-    final sec = elapsed.inMilliseconds / 1000.0;
-    final dt = (_lastTickSec == 0) ? 0.016 : (sec - _lastTickSec);
-    _lastTickSec = sec;
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+    _sinceLastPaint.stop();
+  }
+
+  void _scheduleNext() {
+    _interval = _colorsConverged() ? _ambientInterval : _transitionInterval;
+    _timer = Timer(_interval, _onTick);
+  }
+
+  void _onTick() {
+    final dt = _sinceLastPaint.elapsedMicroseconds / 1e6;
+    _sinceLastPaint
+      ..reset()
+      ..start();
 
     final converged = _colorsConverged();
-
-    // Throttle to ~16fps when ambient-only, ~30fps during color transitions
-    final minFrameGap = converged ? 0.064 : 0.032;
-    if (_lastPaintedSec >= 0 && (sec - _lastPaintedSec) < minFrameGap) {
-      return;
-    }
-    _lastPaintedSec = sec;
-
     if (!converged) {
       final lerpFactor = (dt * 4.5).clamp(0.06, 0.35);
       for (int i = 0; i < 4; i++) {
@@ -145,19 +175,23 @@ class _FluidBackgroundState extends State<FluidBackground>
     }
 
     if (widget.animate) {
-      _paintNotifier.time += dt;
+      _paintNotifier.time += dt *
+          _shaderSecPerInterval /
+          (_interval.inMicroseconds / 1e6);
     }
 
     _paintNotifier.tick();
 
-    // Auto-stop ticker once colors finish transitioning on browse screens (0% idle GPU!)
+    // Stop once colors finish transitioning on browse screens.
     if (!widget.animate && _colorsConverged()) {
       for (int i = 0; i < 4; i++) {
         _paintNotifier.colors[i] = widget.colors[i % widget.colors.length];
       }
       _paintNotifier.tick();
-      _ticker.stop();
+      _stopTimer();
+      return;
     }
+    _scheduleNext();
   }
 
   @override
@@ -179,7 +213,7 @@ class _FluidBackgroundState extends State<FluidBackground>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _ticker.dispose();
+    _stopTimer();
     _paintNotifier.dispose();
     super.dispose();
   }

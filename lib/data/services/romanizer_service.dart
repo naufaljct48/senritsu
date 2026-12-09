@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:lpinyin/lpinyin.dart';
@@ -14,8 +15,15 @@ import '../models/lyric_line.dart';
 class RomanizerService {
   static const _dictAssetPath = 'assets/dict/ja_readings.tsv.gz';
 
+  @visibleForTesting
+  static const memCacheMaxEntries = 2000;
+
   final Map<String, String> _jaDict = {};
+  // Insertion-ordered (LinkedHashMap), so the first key is the oldest entry.
   final Map<String, String> _memCache = {};
+
+  @visibleForTesting
+  int get memCacheLength => _memCache.length;
   int _maxJaKeyLen = 1;
   bool _loaded = false;
   Future<void>? _loadingFuture;
@@ -88,23 +96,29 @@ class RomanizerService {
         bytes = await file.readAsBytes();
       }
 
-      final decompressed = gzip.decode(bytes);
-      final text = utf8.decode(decompressed);
-      int maxLen = 1;
-      for (final line in const LineSplitter().convert(text)) {
-        final tab = line.indexOf('\t');
-        if (tab <= 0 || tab + 1 >= line.length) continue;
-        final k = line.substring(0, tab);
-        final v = line.substring(tab + 1);
-        _jaDict[k] = v;
-        if (k.length > maxLen) maxLen = k.length;
-      }
+      final (dict, maxLen) = await Isolate.run(() => _parseDictionary(bytes));
+      _jaDict.addAll(dict);
       _maxJaKeyLen = maxLen.clamp(1, 16);
       _loaded = true;
     } catch (e) {
       debugPrint('[RomanizerService] dict load error: $e');
       _loaded = true;
     }
+  }
+
+  /// Gunzips and parses the `key\treading` TSV. Runs off the UI isolate.
+  static (Map<String, String>, int) _parseDictionary(Uint8List bytes) {
+    final text = utf8.decode(gzip.decode(bytes));
+    final dict = <String, String>{};
+    int maxLen = 1;
+    for (final line in const LineSplitter().convert(text)) {
+      final tab = line.indexOf('\t');
+      if (tab <= 0 || tab + 1 >= line.length) continue;
+      final k = line.substring(0, tab);
+      dict[k] = line.substring(tab + 1);
+      if (k.length > maxLen) maxLen = k.length;
+    }
+    return (dict, maxLen);
   }
 
   /// Returns true if [text] contains Japanese Kana, Korean Hangul, or CJK Kanji/Hanzi.
@@ -203,6 +217,9 @@ class RomanizerService {
           resultWords.every(asciiWordsInSource.contains)) {
         return null;
       }
+    }
+    if (_memCache.length >= memCacheMaxEntries) {
+      _memCache.remove(_memCache.keys.first);
     }
     _memCache[cacheKey] = result;
     return result;

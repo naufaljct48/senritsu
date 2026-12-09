@@ -241,7 +241,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Mengunduh ${_tracks.length} lagu album offline...',
+                                  'Downloading ${_tracks.length} album tracks offline...',
                                 ),
                               ),
                             );
@@ -252,7 +252,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text(
-                                    '$done/${_tracks.length} lagu tersimpan permanen offline!',
+                                    '$done/${_tracks.length} tracks saved offline.',
                                   ),
                                 ),
                               );

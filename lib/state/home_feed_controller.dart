@@ -56,7 +56,7 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
       if (related.isNotEmpty) {
         shelves.add(
           HomeShelf(
-            title: 'Mirip "${seed.title}"',
+            title: 'Similar to "${seed.title}"',
             subtitle: 'BASED ON YOUR LISTENING',
             tracks: related,
           ),

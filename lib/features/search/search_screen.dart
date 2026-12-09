@@ -90,7 +90,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           _results = merged;
           _isLoading = false;
           if (merged.isEmpty && _statusMessage == null) {
-            _statusMessage = 'Tidak ada hasil untuk "$query".';
+            _statusMessage = 'No results for "$query".';
           }
         });
       }
@@ -120,7 +120,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             _isLoading = false;
             _results = track != null ? [track] : [];
             if (track == null) {
-              _statusMessage = 'Gagal membaca link track Spotify tersebut.';
+              _statusMessage = "Couldn't read that Spotify track link.";
             }
           });
         }
@@ -135,13 +135,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               _isLoading = false;
               _results = playlist.tracks;
               _statusMessage =
-                  'Playlist "${playlist.name}" (${playlist.tracks.length} lagu) berhasil di-import ke Library!';
+                  'Imported "${playlist.name}" (${playlist.tracks.length} tracks) to Library.';
             });
           } else {
             setState(() {
               _isLoading = false;
               _statusMessage =
-                  'Gagal mengimport playlist Spotify. Pastikan playlist publik.';
+                  "Couldn't import the Spotify playlist. Make sure it's public.";
             });
           }
         }
@@ -150,7 +150,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       if (mounted) {
         setState(() {
           _isLoading = false;
-          _statusMessage = 'Error import Spotify: $e';
+          _statusMessage = 'Spotify import error: $e';
         });
       }
     }
@@ -207,7 +207,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           },
                           onSubmitted: _performSearch,
                           decoration: InputDecoration.collapsed(
-                            hintText: 'Cari lagu, artis, atau paste link Spotify...',
+                            hintText: 'Search tracks, artists, or paste a Spotify link...',
                             hintStyle: AppTheme.bodyFont(
                               color: c.inkMuted,
                               fontSize: 13.5,
@@ -282,8 +282,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     Expanded(
                       child: Text(
                         _detectedSpotifyLink!.type == 'playlist'
-                            ? 'Link Playlist Spotify terdeteksi — tap untuk import!'
-                            : 'Link Track Spotify terdeteksi — tap untuk muat & putar!',
+                            ? 'Spotify playlist link detected — tap to import.'
+                            : 'Spotify track link detected — tap to load & play.',
                         style: AppTheme.bodyFont(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -330,7 +330,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                               ),
                               const SizedBox(height: 8),
                               Text(
-                                'Cari lagu YT Music / Spotify, atau langsung paste link lagu & playlist Spotify di atas.',
+                                'Search YT Music / Spotify, or paste a Spotify track or playlist link above.',
                                 textAlign: TextAlign.center,
                                 style: AppTheme.bodyFont(
                                   fontSize: 13,

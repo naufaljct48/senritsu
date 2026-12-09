@@ -18,6 +18,7 @@ class LocalStorage {
   static const _keyRecentTracks = 'recent_tracks';
   static const _keyPlaylists = 'user_playlists';
   static const _keyVideoOverrides = 'track_video_overrides';
+  static const _keyVideoMatches = 'track_video_matches';
   static const _keyThemeSettings = 'theme_settings';
   static const _keyRomanizedCache = 'romanized_cache_v1';
 
@@ -166,20 +167,37 @@ class LocalStorage {
     );
   }
 
-  Future<Map<String, String>> getVideoOverrides() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyVideoOverrides);
+  static Map<String, String> _readStringMap(SharedPreferences prefs, String key) {
+    final raw = prefs.getString(key);
     if (raw == null) return {};
     final decoded = jsonDecode(raw) as Map<String, dynamic>;
     return decoded.map((k, v) => MapEntry(k, v.toString()));
   }
 
-  Future<void> saveVideoOverride(String trackId, String videoId) async {
+  Future<Map<String, String>> _getStringMap(String key) async =>
+      _readStringMap(await SharedPreferences.getInstance(), key);
+
+  // Read and write stay in one synchronous step so concurrent saves
+  // cannot drop each other's entries.
+  Future<void> _putStringMapEntry(String key, String k, String v) async {
     final prefs = await SharedPreferences.getInstance();
-    final map = await getVideoOverrides();
-    map[trackId] = videoId;
-    await prefs.setString(_keyVideoOverrides, jsonEncode(map));
+    final map = _readStringMap(prefs, key)..[k] = v;
+    await prefs.setString(key, jsonEncode(map));
   }
+
+  /// Manual picks from the "Change Audio Source" sheet.
+  Future<Map<String, String>> getVideoOverrides() =>
+      _getStringMap(_keyVideoOverrides);
+
+  Future<void> saveVideoOverride(String trackId, String videoId) =>
+      _putStringMapEntry(_keyVideoOverrides, trackId, videoId);
+
+  /// Automatic Spotify -> YouTube matches, so offline plays need no search.
+  Future<Map<String, String>> getVideoMatches() =>
+      _getStringMap(_keyVideoMatches);
+
+  Future<void> saveVideoMatch(String trackId, String videoId) =>
+      _putStringMapEntry(_keyVideoMatches, trackId, videoId);
 
   Future<ThemeSettings> getThemeSettings() async {
     final prefs = await SharedPreferences.getInstance();

@@ -90,7 +90,7 @@ class LibraryScreen extends ConsumerWidget {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'Sinkron $count playlist YT Music selesai!',
+                                        'Synced $count YT Music playlist${count == 1 ? '' : 's'}.',
                                       ),
                                     ),
                                   );
@@ -118,7 +118,7 @@ class LibraryScreen extends ConsumerWidget {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           content: Text(
-                                            'Google connected! ($count playlist YT Music tersinkron)',
+                                            'Google connected! ($count YT Music playlist${count == 1 ? '' : 's'} synced)',
                                           ),
                                         ),
                                       );
@@ -173,7 +173,7 @@ class LibraryScreen extends ConsumerWidget {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        'Sinkron $count playlist Spotify selesai!',
+                                        'Synced $count Spotify playlist${count == 1 ? '' : 's'}.',
                                       ),
                                     ),
                                   );
@@ -200,7 +200,7 @@ class LibraryScreen extends ConsumerWidget {
                                       ScaffoldMessenger.of(context).showSnackBar(
                                         SnackBar(
                                           content: Text(
-                                            'Spotify connected! ($count playlist tersinkron)',
+                                            'Spotify connected! ($count playlist${count == 1 ? '' : 's'} synced)',
                                           ),
                                         ),
                                       );
@@ -311,7 +311,7 @@ class LibraryScreen extends ConsumerWidget {
                   const Spacer(),
                   if (lib.playlists.length > 1)
                     Text(
-                      'geser ≡ untuk atur',
+                      'drag ≡ to reorder',
                       style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
                     ),
                 ],
@@ -326,7 +326,7 @@ class LibraryScreen extends ConsumerWidget {
                 child: GlassCard(
                   padding: const EdgeInsets.all(20),
                   child: Text(
-                    'Belum ada playlist. Klik + untuk bikin playlist baru (bisa campur YT Music & Spotify), atau klik Import untuk paste link playlist Spotify!',
+                    'No playlists yet. Tap + to create one (YT Music and Spotify can mix), or tap Import to paste a Spotify playlist link.',
                     style: AppTheme.bodyFont(
                       fontSize: 13,
                       color: c.inkSecondary,
@@ -531,7 +531,7 @@ class LibraryScreen extends ConsumerWidget {
                     content: Text(
                       imported != null
                           ? 'Imported "${imported.name}" (${imported.tracks.length} tracks)!'
-                          : 'Gagal import. Pastikan link playlist Spotify valid & publik.',
+                          : 'Import failed. Make sure the Spotify playlist link is valid and public.',
                     ),
                   ),
                 );
@@ -649,7 +649,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
                           content: Text(
-                            'Mengunduh ${tracks.length} lagu ke Offline Downloads permanen...',
+                            'Downloading ${tracks.length} tracks to Offline Downloads...',
                           ),
                         ),
                       );
@@ -660,7 +660,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
-                              '$done/${tracks.length} lagu tersimpan permanen offline!',
+                              '$done/${tracks.length} tracks saved offline.',
                             ),
                           ),
                         );
@@ -685,7 +685,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
           tracks.isEmpty
               ? Center(
                   child: Text(
-                    'Belum ada lagu di sini.',
+                    'No tracks here yet.',
                     style: AppTheme.bodyFont(color: c.inkSecondary),
                   ),
                 )

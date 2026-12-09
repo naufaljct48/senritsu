@@ -23,6 +23,10 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
 
   bool _wasPlayingBeforeInterruption = false;
 
+  /// Position to report until mpv's own `time-pos` catches up after a seek or
+  /// a track load; until then `player.state.position` still holds the old value.
+  Duration? _positionOverride;
+
   SenritsuAudioHandler() {
     _configureAudioSession();
     _configureMpvProperties();
@@ -78,10 +82,14 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       _broadcastState(playing: isPlaying);
     });
 
+    // Lock screen extrapolates from updatePosition + speed, so position is only
+    // broadcast on discontinuities; this listener just retires the override.
     player.stream.position.listen((position) {
-      playbackState.add(
-        playbackState.value.copyWith(updatePosition: position),
-      );
+      final target = _positionOverride;
+      if (target != null &&
+          (position - target).abs() < const Duration(milliseconds: 1500)) {
+        _positionOverride = null;
+      }
     });
 
     player.stream.buffering.listen((isBuffering) {
@@ -94,6 +102,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
 
     player.stream.completed.listen((isCompleted) {
       if (isCompleted) {
+        _broadcastState();
         onTrackCompleted?.call();
       }
     });
@@ -105,6 +114,8 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     });
   }
 
+  // PlaybackState.copyWith keeps the old updatePosition but stamps a new
+  // updateTime, so every broadcast must carry the current position.
   void _broadcastState({
     bool? playing,
     AudioProcessingState? processingState,
@@ -114,6 +125,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       playbackState.value.copyWith(
         playing: isPlaying,
         processingState: processingState ?? playbackState.value.processingState,
+        updatePosition: _positionOverride ?? player.state.position,
         controls: [
           MediaControl.skipToPrevious,
           isPlaying ? MediaControl.pause : MediaControl.play,
@@ -135,6 +147,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     Track track,
     String streamUrl, {
     Map<String, String> httpHeaders = const {},
+    bool lowQuality = false,
   }) async {
     try {
       final session = await AudioSession.instance;
@@ -153,12 +166,14 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       ),
     );
 
+    _positionOverride = Duration.zero;
     _broadcastState(processingState: AudioProcessingState.loading);
     final playableUrl = streamUrl.startsWith('http')
         ? await _streamProxy.registerTrack(
             videoId: track.videoId ?? track.id,
             upstreamUrl: streamUrl,
             headers: httpHeaders,
+            lowQuality: lowQuality,
           )
         : streamUrl;
     await player.open(
@@ -168,9 +183,17 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     _broadcastState(playing: true, processingState: AudioProcessingState.ready);
   }
 
-  Future<bool> playFromCacheIfAvailable(Track track) async {
+  /// [allowLowQuality]: data saver is active, so a saver-quality cache file
+  /// may be played.
+  Future<bool> playFromCacheIfAvailable(
+    Track track, {
+    bool allowLowQuality = false,
+  }) async {
     final vid = track.videoId ?? track.id;
-    final localUrl = await _streamProxy.registerCachedOnly(vid);
+    final localUrl = await _streamProxy.registerCachedOnly(
+      vid,
+      allowLowQuality: allowLowQuality,
+    );
     if (localUrl == null) return false;
 
     try {
@@ -190,6 +213,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       ),
     );
 
+    _positionOverride = Duration.zero;
     _broadcastState(processingState: AudioProcessingState.loading);
     await player.open(Media(localUrl), play: true);
     _broadcastState(playing: true, processingState: AudioProcessingState.ready);
@@ -202,7 +226,8 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       _streamProxy.getDownloadsStats();
   Future<void> clearCache() => _streamProxy.clearCache();
   Future<void> clearAllDownloads() => _streamProxy.clearAllDownloads();
-  Future<bool> isTrackCached(String videoId) => _streamProxy.isCached(videoId);
+  Future<bool> isTrackCached(String videoId, {bool allowLowQuality = false}) =>
+      _streamProxy.isCached(videoId, allowLowQuality: allowLowQuality);
   Future<Set<String>> listDownloadedIds() => _streamProxy.listDownloadedIds();
   Future<bool> downloadTrackOffline({
     required String videoId,
@@ -224,7 +249,11 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   Future<void> pause() => player.pause();
 
   @override
-  Future<void> seek(Duration position) => player.seek(position);
+  Future<void> seek(Duration position) async {
+    _positionOverride = position;
+    await player.seek(position);
+    _broadcastState();
+  }
 
   @override
   Future<void> skipToNext() async {
@@ -236,7 +265,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   @override
   Future<void> skipToPrevious() async {
     if (player.state.position.inSeconds > 3) {
-      await player.seek(Duration.zero);
+      await seek(Duration.zero);
       return;
     }
     if (onSkipPrevious != null) {
@@ -247,6 +276,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   @override
   Future<void> stop() async {
     await player.stop();
+    _positionOverride = Duration.zero;
     _broadcastState(playing: false, processingState: AudioProcessingState.idle);
     await super.stop();
   }

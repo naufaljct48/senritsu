@@ -7,6 +7,7 @@ import '../../core/constants/app_constants.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import 'potoken_webview_resolver.dart';
+import 'stream_selection.dart';
 
 class HomeShelf {
   final String title;
@@ -23,7 +24,15 @@ class HomeShelf {
 class ResolvedAudioStream {
   final String url;
   final Map<String, String> headers;
-  const ResolvedAudioStream({required this.url, this.headers = const {}});
+
+  /// Resolved under data saver (lowest-bitrate-first selection).
+  final bool lowQuality;
+
+  const ResolvedAudioStream({
+    required this.url,
+    this.headers = const {},
+    this.lowQuality = false,
+  });
 }
 
 class _CachedStream {
@@ -44,7 +53,15 @@ class InnerTubeService {
   final Dio _dio;
   final YoutubeExplode _yt;
   final PoTokenWebViewResolver _poTokenResolver;
+  /// Keyed by [_cacheKey] so saver and normal URLs never mix.
   final Map<String, _CachedStream> _streamCache = {};
+  /// Last failed resolve per videoId; only [preResolve] consults it.
+  final Map<String, DateTime> _failedAt = {};
+  static const _failureMemory = Duration(minutes: 10);
+
+  /// User setting. When true, a track with no working audio-only stream may
+  /// play from the muxed (audio + 360p video) file instead of failing.
+  bool allowVideoFallback = false;
   String? _visitorData;
   String? _authCookie;
   String? _sapisid;
@@ -538,72 +555,117 @@ class InnerTubeService {
     }
   }
 
-  /// Resolves a fast, 100% full-song playable audio stream with 4-hour caching.
+  String _cacheKey(String videoId, bool lowQuality) =>
+      lowQuality ? '$videoId|lo' : videoId;
+
+  /// Skips the watch page (a full HTML download + parse per track) and only
+  /// fetches it when the lighter request fails.
+  Future<StreamManifest> _fetchManifest(
+    String videoId,
+    YoutubeApiClient client,
+  ) async {
+    try {
+      return await _yt.videos.streamsClient.getManifest(
+        videoId,
+        ytClients: [client],
+        requireWatchPage: false,
+      );
+    } catch (_) {
+      return _yt.videos.streamsClient.getManifest(
+        videoId,
+        ytClients: [client],
+      );
+    }
+  }
+
+  /// Resolves a full-length playable audio stream with 4-hour caching.
   ///
-  /// Order (verified wire-level in 2026 to eliminate both 12s startup delay and 1-minute 403 cutoffs):
-  /// 1. `YoutubeApiClient.android` progressive `muxed` (itag 18) — HTTP 200 full-song to EOF,
-  ///    zero 1-minute GVS throttle, ~0.5s full download, `libmpv` decodes audio-only (`vid=no`).
-  /// 2. Full-EOF-verified `audioOnly` streams (probed at 0KB, 1.8MB, AND EOF-1KB so 1-minute-capped
-  ///    streams are NEVER accepted).
-  /// 3. Fallback: InnerTube IOS + Piped instances + background PoToken minting.
+  /// Audio-only by default: unless [allowVideoFallback] is on, a muxed
+  /// (audio + video) stream is never returned, so a track with no working
+  /// audio-only stream fails instead of downloading video. Each candidate must
+  /// pass the start + near-EOF probe so 1-minute capped streams are never
+  /// accepted. [lowQuality] (data saver) orders candidates by bitrate
+  /// ascending from ~45 kbps instead of best-first.
+  /// 1. youtube_explode manifest ([streamClients]).
+  /// 2. InnerTube IOS (cached PoToken if any).
+  /// 3. Fresh PoToken minted via WebView (never from [preResolve]).
+  /// 4. Piped instances.
+  ///
+  /// Ignores the failure memory: a play-time request always runs the full chain.
   Future<ResolvedAudioStream?> resolveAudioStream(
     String videoId, {
     List<String> pipedInstances = AppConstants.defaultPipedInstances,
     bool forceRefresh = false,
+    bool lowQuality = false,
+  }) =>
+      _resolve(
+        videoId,
+        pipedInstances: pipedInstances,
+        forceRefresh: forceRefresh,
+        lowQuality: lowQuality,
+        allowPoTokenMint: true,
+      );
+
+  Future<ResolvedAudioStream?> _resolve(
+    String videoId, {
+    required List<String> pipedInstances,
+    required bool forceRefresh,
+    required bool lowQuality,
+    required bool allowPoTokenMint,
   }) async {
+    final key = _cacheKey(videoId, lowQuality);
     if (!forceRefresh) {
-      final cached = _streamCache[videoId];
+      final cached = _streamCache[key];
       if (cached != null && cached.isValid) return cached.stream;
     }
 
     ResolvedAudioStream? resolved;
 
-    // Tier 1 (FAST + 100% FULL SONG): YoutubeApiClient.android progressive muxed (itag 18) first,
-    // then full-EOF-verified audioOnly streams. Zero 12s WebView blocking!
-    try {
-      const client = YoutubeApiClient.android;
-      final manifest = await _yt.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [client],
-      );
-      final ua = client.headers['User-Agent']?.toString();
-      final hdrs = <String, String>{'User-Agent': ?ua};
-
-      // 1A: Progressive muxed (itag 18) — verified 100% full-song HTTP 200 to EOF (no 1-min cutoff!)
-      final muxedSorted = List<MuxedStreamInfo>.from(manifest.muxed)
-        ..sort((a, b) => a.size.totalBytes.compareTo(b.size.totalBytes));
-      for (final s in muxedSorted) {
-        final candidate = ResolvedAudioStream(
-          url: s.url.toString(),
-          headers: hdrs,
-        );
-        if (await _probeStreamFullness(candidate, knownLength: s.size.totalBytes) == 2) {
-          resolved = candidate;
-          break;
+    // Tier 1: audio-only from each client in turn.
+    final videoFallback = <(ResolvedAudioStream, int)>[];
+    for (final client in streamClients) {
+      try {
+        final manifest = await _fetchManifest(videoId, client);
+        final ua = clientUserAgent(client);
+        final hdrs = <String, String>{'User-Agent': ?ua};
+        if (allowVideoFallback) {
+          final muxed = manifest.muxed.toList()
+            ..sort((a, b) => a.size.totalBytes.compareTo(b.size.totalBytes));
+          for (final s in muxed) {
+            videoFallback.add((
+              ResolvedAudioStream(url: s.url.toString(), headers: hdrs),
+              s.size.totalBytes,
+            ));
+          }
         }
-      }
-
-      // 1B: Audio-only fallback ONLY if verified past 1.8MB & EOF (never accept 1-min capped streams)
-      if (resolved == null) {
-        final audioCandidates = List<AudioOnlyStreamInfo>.from(manifest.audioOnly)
-          ..sort((a, b) {
-            final aIsMp4 = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
-            final bIsMp4 = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
-            if (aIsMp4 != bIsMp4) return bIsMp4.compareTo(aIsMp4);
-            return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
-          });
-        for (final s in audioCandidates.take(3)) {
+        for (final s
+            in orderManifestCandidates(manifest, lowQuality: lowQuality)) {
           final candidate = ResolvedAudioStream(
             url: s.url.toString(),
             headers: hdrs,
+            lowQuality: lowQuality,
           );
-          if (await _probeStreamFullness(candidate, knownLength: s.size.totalBytes) == 2) {
+          if (await _probeStreamFullness(
+                candidate,
+                knownLength: s.size.totalBytes,
+              ) ==
+              2) {
             resolved = candidate;
             break;
           }
         }
+      } catch (_) {}
+      if (resolved != null) break;
+    }
+
+    // Opt-in only ([allowVideoFallback]): the muxed file carries video the
+    // player discards, so it is never used unless the user asked for it.
+    for (final (candidate, size) in videoFallback) {
+      if (resolved != null) break;
+      if (await _probeStreamFullness(candidate, knownLength: size) == 2) {
+        resolved = candidate;
       }
-    } catch (_) {}
+    }
 
     // Tier 2: InnerTube IOS (only if Tier 1 failed, using cached PoToken if already minted)
     if (resolved == null) {
@@ -611,43 +673,14 @@ class InnerTubeService {
       resolved = await _resolveViaInnerTubeIos(
         videoId,
         poToken: cachedPot?.poToken,
+        lowQuality: lowQuality,
       );
     }
 
-    // Tier 3: Configurable Piped instances (only if Tier 1 & 2 failed)
-    if (resolved == null) {
-      for (final base in pipedInstances) {
-        final cleanBase = base.endsWith('/')
-            ? base.substring(0, base.length - 1)
-            : base;
-        try {
-          final res =
-              await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
-          final streams = res.data?['audioStreams'] as List<dynamic>?;
-          if (streams != null && streams.isNotEmpty) {
-            streams.sort(
-              (a, b) => ((b['bitrate'] as num?) ?? 0)
-                  .compareTo((a['bitrate'] as num?) ?? 0),
-            );
-            for (final item in streams.take(3)) {
-              final url = item['url'] as String?;
-              if (url == null || url.isEmpty) continue;
-              final candidate = ResolvedAudioStream(url: url);
-              if (await _verifyStreamReachable(candidate)) {
-                resolved = candidate;
-                break;
-              }
-            }
-            if (resolved != null) break;
-          }
-        } catch (_) {
-          continue;
-        }
-      }
-    }
-
-    // Tier 4 (last resort): Mint fresh PoToken via WebView if all fast tiers failed
-    if (resolved == null) {
+    // Tier 3: mint a fresh PoToken via WebView. Ahead of Piped because most
+    // tier 1 audio-only URLs are capped without a token, and each dead Piped
+    // instance costs a full request timeout.
+    if (resolved == null && allowPoTokenMint) {
       final minted = await _poTokenResolver.ensurePoToken(
         seedVideoId: videoId,
         forceRefresh: true,
@@ -661,6 +694,7 @@ class InnerTubeService {
         final candidate = ResolvedAudioStream(
           url: minted.directAudioUrl!,
           headers: {'User-Agent': minted.userAgent},
+          lowQuality: lowQuality,
         );
         if (await _probeStreamFullness(candidate) == 2) {
           resolved = candidate;
@@ -669,71 +703,94 @@ class InnerTubeService {
       resolved ??= await _resolveViaInnerTubeIos(
         videoId,
         poToken: minted?.poToken,
+        lowQuality: lowQuality,
       );
     }
 
+    // Tier 4: Configurable Piped instances
+    if (resolved == null) {
+      for (final base in pipedInstances) {
+        final cleanBase = base.endsWith('/')
+            ? base.substring(0, base.length - 1)
+            : base;
+        try {
+          final res =
+              await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
+          final streams = res.data?['audioStreams'] as List<dynamic>?;
+          if (streams != null && streams.isNotEmpty) {
+            final ordered = orderAudioCandidates<dynamic>(
+              audioOnly: streams,
+              bitrateOf: (s) => ((s['bitrate'] as num?) ?? 0).toInt(),
+              lowQuality: lowQuality,
+            );
+            for (final item in ordered) {
+              final url = item['url'] as String?;
+              if (url == null || url.isEmpty) continue;
+              final candidate =
+                  ResolvedAudioStream(url: url, lowQuality: lowQuality);
+              if (await _verifyStreamReachable(candidate)) {
+                resolved = candidate;
+                break;
+              }
+            }
+            if (resolved != null) break;
+          }
+        } catch (_) {
+          continue;
+        }
+      }
+    }
+
+    final now = DateTime.now();
     if (resolved != null) {
-      _streamCache[videoId] = _CachedStream(
+      _failedAt.remove(videoId);
+      _streamCache[key] = _CachedStream(
         resolved,
-        DateTime.now().add(const Duration(hours: 4)),
+        now.add(const Duration(hours: 4)),
       );
+    } else {
+      _failedAt
+        ..removeWhere((_, t) => now.difference(t) > _failureMemory)
+        ..[videoId] = now;
     }
     return resolved;
   }
 
-  /// Strict 3-point full-song probe so 1-minute-capped (~1MB) YouTube streams are NEVER accepted:
-  /// - `2`: Start (`0-1023`) AND deep-song (`1.8MB` or `EOF-1KB`) both return HTTP 200/206.
-  /// - `1`: Only start returns 200/206 (1-minute throttled — rejected by primary tiers!).
-  /// - `0`: Unreachable / 403.
   Future<int> _probeStreamFullness(
     ResolvedAudioStream stream, {
     int? knownLength,
-  }) async {
-    final uri = Uri.tryParse(stream.url);
-    final clen = knownLength ?? int.tryParse(uri?.queryParameters['clen'] ?? '');
-    final deepOffset = (clen != null && clen > 4096)
-        ? (clen - 2048).clamp(0, clen - 1024)
-        : 1800000;
-
-    // Run start + deep-song probe in parallel (~120ms total instead of sequential!)
-    final results = await Future.wait([
-      _verifyRange(stream, 'bytes=0-1023'),
-      _verifyRange(stream, 'bytes=$deepOffset-${deepOffset + 1023}'),
-    ]);
-    if (!results[0]) return 0;
-    return results[1] ? 2 : 1;
-  }
+  }) =>
+      probeStreamFullness(
+        _dio,
+        stream.url,
+        stream.headers,
+        knownLength: knownLength,
+      );
 
   Future<bool> _verifyStreamReachable(ResolvedAudioStream stream) =>
-      _verifyRange(stream, 'bytes=0-1023');
-
-  Future<bool> _verifyRange(ResolvedAudioStream stream, String range) async {
-    try {
-      final res = await _dio.get<dynamic>(
-        stream.url,
-        options: Options(
-          responseType: ResponseType.bytes,
-          validateStatus: (_) => true,
-          headers: {
-            'Range': range,
-            ...stream.headers,
-          },
-        ),
-      );
-      return res.statusCode == 200 || res.statusCode == 206;
-    } catch (_) {
-      return false;
-    }
-  }
+      verifyRange(_dio, stream.url, stream.headers, 'bytes=0-1023');
 
   /// Pre-warms the stream URL cache for seamless iOS background transitions.
+  /// Stays cheap: skips IDs that failed in the last 10 minutes and never
+  /// mints a PoToken via WebView.
   Future<void> preResolve(
     String videoId, {
     List<String> pipedInstances = AppConstants.defaultPipedInstances,
+    bool lowQuality = false,
   }) async {
-    final cached = _streamCache[videoId];
+    final cached = _streamCache[_cacheKey(videoId, lowQuality)];
     if (cached != null && cached.isValid) return;
-    await resolveAudioStream(videoId, pipedInstances: pipedInstances);
+    final failed = _failedAt[videoId];
+    if (failed != null && DateTime.now().difference(failed) < _failureMemory) {
+      return;
+    }
+    await _resolve(
+      videoId,
+      pipedInstances: pipedInstances,
+      forceRefresh: false,
+      lowQuality: lowQuality,
+      allowPoTokenMint: false,
+    );
   }
 
   Future<List<Track>> _searchYtMusicInnerTube(
@@ -836,6 +893,7 @@ class InnerTubeService {
   Future<ResolvedAudioStream?> _resolveViaInnerTubeIos(
     String videoId, {
     String? poToken,
+    required bool lowQuality,
   }) async {
     const iosUa =
         'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
@@ -873,25 +931,19 @@ class InnerTubeService {
 
       final adaptive =
           (res.data?['streamingData']?['adaptiveFormats'] as List<dynamic>?) ?? [];
-      final muxed =
-          (res.data?['streamingData']?['formats'] as List<dynamic>?) ?? [];
 
       final audioFormats = adaptive.where((f) {
         final mime = (f['mimeType'] as String?) ?? '';
         final url = f['url'] as String?;
         return mime.startsWith('audio/') && url != null && url.isNotEmpty;
-      }).toList()
-        ..sort(
-          (a, b) => ((b['bitrate'] as num?) ?? 0)
-              .compareTo((a['bitrate'] as num?) ?? 0),
-        );
+      });
 
-      final muxedWithUrl = muxed.where((f) {
-        final url = f['url'] as String?;
-        return url != null && url.isNotEmpty;
-      }).toList();
-
-      for (final fmt in [...muxedWithUrl, ...audioFormats].take(4)) {
+      final ordered = orderAudioCandidates<dynamic>(
+        audioOnly: audioFormats,
+        bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
+        lowQuality: lowQuality,
+      );
+      for (final fmt in ordered) {
         final rawUrl = fmt['url'] as String;
         final finalUrl = (poToken != null &&
                 poToken.isNotEmpty &&
@@ -902,6 +954,7 @@ class InnerTubeService {
         final candidate = ResolvedAudioStream(
           url: finalUrl,
           headers: const {'User-Agent': iosUa},
+          lowQuality: lowQuality,
         );
         final reach = await _probeStreamFullness(candidate, knownLength: clen);
         if (reach == 2) return candidate;

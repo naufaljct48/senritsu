@@ -1,18 +1,33 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/lyric_line.dart';
+import '../../state/player_controller.dart';
+
+/// Index of the last line whose timestamp is at or before [pos], or -1.
+int findActiveLyricIndex(List<LyricLine> lines, Duration pos) {
+  int active = -1;
+  for (int i = 0; i < lines.length; i++) {
+    if (pos >= lines[i].timestamp) {
+      active = i;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
 
 /// Crisp Apple Music-style synced karaoke lyrics view:
 /// - Immediately highlights & scrolls to active line on mount AND after -15s/+15s seeks
 /// - Bright, sharp active line; clean softly dimmed inactive lines (no muddy blur)
 /// - Optional 1-to-1 Romanized reading (Japanese Romaji / Korean / Chinese Pinyin) below each line
 /// - Tap any line to seek immediately
-class SyncedLyricsView extends StatefulWidget {
+/// - Listens to the player position itself and rebuilds only when the active line changes
+class SyncedLyricsView extends ConsumerStatefulWidget {
   final LyricsResult lyrics;
   final bool isLoading;
-  final Duration position;
   final ValueChanged<Duration> onSeek;
   final bool showRomanized;
   final VoidCallback? onToggleRomanized;
@@ -21,63 +36,63 @@ class SyncedLyricsView extends StatefulWidget {
     super.key,
     required this.lyrics,
     required this.isLoading,
-    required this.position,
     required this.onSeek,
     this.showRomanized = true,
     this.onToggleRomanized,
   });
 
   @override
-  State<SyncedLyricsView> createState() => _SyncedLyricsViewState();
+  ConsumerState<SyncedLyricsView> createState() => _SyncedLyricsViewState();
 }
 
-class _SyncedLyricsViewState extends State<SyncedLyricsView> {
+class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _lineKeys = {};
   int _activeIndex = -1;
   bool _userDragging = false;
   Timer? _resumeAutoScrollTimer;
+  Duration _position = Duration.zero;
 
   @override
   void initState() {
     super.initState();
+    _position = ref.read(playerControllerProvider).position;
     if (widget.lyrics.hasSynced) {
-      _activeIndex = _findActiveIndex(widget.lyrics.synced, widget.position);
+      _activeIndex = findActiveLyricIndex(widget.lyrics.synced, _position);
       if (_activeIndex >= 0) {
         WidgetsBinding.instance
             .addPostFrameCallback((_) => _jumpToActive(animate: false));
       }
     }
+    ref.listenManual<Duration>(
+      playerControllerProvider.select((s) => s.position),
+      (_, next) {
+        final jumpedFar = (next - _position).abs().inSeconds >= 3;
+        _position = next;
+        if (_syncActiveLine(jumpedFar: jumpedFar)) setState(() {});
+      },
+    );
   }
 
   @override
   void didUpdateWidget(covariant SyncedLyricsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.lyrics.hasSynced) {
-      final idx = _findActiveIndex(widget.lyrics.synced, widget.position);
-      final jumpedFar =
-          (widget.position - oldWidget.position).abs().inSeconds >= 3;
-      if (idx != _activeIndex || jumpedFar) {
-        _activeIndex = idx;
-        if (jumpedFar) _userDragging = false;
-        if (!_userDragging && idx >= 0) {
-          WidgetsBinding.instance
-              .addPostFrameCallback((_) => _jumpToActive(animate: true));
-        }
-      }
-    }
+    _syncActiveLine(jumpedFar: false);
   }
 
-  int _findActiveIndex(List<LyricLine> lines, Duration pos) {
-    int active = -1;
-    for (int i = 0; i < lines.length; i++) {
-      if (pos >= lines[i].timestamp) {
-        active = i;
-      } else {
-        break;
-      }
+  /// Returns true when the active line changed or playback jumped, i.e. the
+  /// list needs a rebuild (which also guarantees the scroll callback a frame).
+  bool _syncActiveLine({required bool jumpedFar}) {
+    if (!widget.lyrics.hasSynced) return false;
+    final idx = findActiveLyricIndex(widget.lyrics.synced, _position);
+    if (idx == _activeIndex && !jumpedFar) return false;
+    _activeIndex = idx;
+    if (jumpedFar) _userDragging = false;
+    if (!_userDragging && idx >= 0) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _jumpToActive(animate: true));
     }
-    return active;
+    return true;
   }
 
   void _jumpToActive({required bool animate}) {
@@ -131,6 +146,11 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
     _resumeAutoScrollTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  static TextStyle _fade(TextStyle style, double opacity) {
+    final color = style.color!;
+    return style.copyWith(color: color.withValues(alpha: color.a * opacity));
   }
 
   Widget _buildRomajiBadge(BuildContext context) {
@@ -188,7 +208,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
             ),
             const SizedBox(height: 12),
             Text(
-              'Mencari lirik...',
+              'Searching for lyrics...',
               style: AppTheme.bodyFont(color: c.inkSecondary, fontSize: 13),
             ),
           ],
@@ -212,7 +232,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
               ),
               const SizedBox(height: 10),
               Text(
-                'Lirik belum tersedia untuk lagu ini',
+                'No lyrics available for this track',
                 textAlign: TextAlign.center,
                 style: AppTheme.bodyFont(color: c.inkSecondary, fontSize: 14),
               ),
@@ -280,37 +300,45 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
                 final showRomLine = widget.showRomanized &&
                     line.romanized != null &&
                     line.romanized!.isNotEmpty;
-
-                final textWidget = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      line.text.isEmpty ? '• • •' : line.text,
-                      style: AppTheme.displayFont(
-                        fontSize: isActive ? 22 : 18.5,
+                final opacity =
+                    isActive ? 1.0 : (distance == 1 ? 0.56 : 0.36);
+                final lineStyle = AppTheme.displayFont(
+                  fontSize: isActive ? 22 : 18.5,
+                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+                  height: 1.35,
+                  color: isActive ? c.inkPrimary : c.inkSecondary,
+                );
+                final romStyle = showRomLine
+                    ? AppTheme.bodyFont(
+                        fontSize: isActive ? 14 : 12.5,
                         fontWeight:
-                            isActive ? FontWeight.w700 : FontWeight.w500,
-                        height: 1.35,
-                        color: isActive ? c.inkPrimary : c.inkSecondary,
-                      ),
-                    ),
-                    if (showRomLine) ...[
-                      const SizedBox(height: 3),
+                            isActive ? FontWeight.w600 : FontWeight.w400,
+                        height: 1.32,
+                        color: isActive
+                            ? c.accentPrimary.withValues(alpha: 0.94)
+                            : c.inkMuted,
+                      )
+                    : null;
+
+                // Fades through the text color alpha instead of an Opacity
+                // widget so dimmed lines don't each need an offscreen layer.
+                final textWidget = TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: opacity, end: opacity),
+                  duration: const Duration(milliseconds: 280),
+                  builder: (context, o, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Text(
-                        line.romanized!,
-                        style: AppTheme.bodyFont(
-                          fontSize: isActive ? 14 : 12.5,
-                          fontWeight:
-                              isActive ? FontWeight.w600 : FontWeight.w400,
-                          height: 1.32,
-                          color: isActive
-                              ? c.accentPrimary.withValues(alpha: 0.94)
-                              : c.inkMuted,
-                        ),
+                        line.text.isEmpty ? '• • •' : line.text,
+                        style: _fade(lineStyle, o),
                       ),
+                      if (romStyle != null) ...[
+                        const SizedBox(height: 3),
+                        Text(line.romanized!, style: _fade(romStyle, o)),
+                      ],
                     ],
-                  ],
+                  ),
                 );
 
                 return GestureDetector(
@@ -328,12 +356,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> {
                       alignment: Alignment.centerLeft,
                       duration: const Duration(milliseconds: 280),
                       curve: Curves.easeOutCubic,
-                      child: AnimatedOpacity(
-                        opacity:
-                            isActive ? 1.0 : (distance == 1 ? 0.56 : 0.36),
-                        duration: const Duration(milliseconds: 280),
-                        child: textWidget,
-                      ),
+                      child: textWidget,
                     ),
                   ),
                 );

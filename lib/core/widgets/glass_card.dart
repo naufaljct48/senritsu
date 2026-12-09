@@ -592,7 +592,7 @@ Future<void> showTrackOptionsSheet(
                       if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
-                            content: Text('Mengunduh "${track.title}" offline...'),
+                            content: Text('Downloading "${track.title}" offline...'),
                           ),
                         );
                       }
@@ -604,8 +604,8 @@ Future<void> showTrackOptionsSheet(
                           SnackBar(
                             content: Text(
                               ok
-                                  ? '"${track.title}" tersimpan offline permanen!'
-                                  : 'Gagal mengunduh "${track.title}".',
+                                  ? '"${track.title}" saved offline.'
+                                  : 'Couldn\'t download "${track.title}".',
                             ),
                           ),
                         );
@@ -652,7 +652,7 @@ Future<void> showAddToPlaylistSheet(
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 child: Text(
-                  'Belum ada playlist. Buat dulu di tab Library ya!',
+                  'No playlists yet. Create one in Library first.',
                   style: AppTheme.bodyFont(color: c.inkSecondary),
                 ),
               )
@@ -673,7 +673,7 @@ Future<void> showAddToPlaylistSheet(
                         .addTrackToPlaylist(pl.id, track);
                     Navigator.pop(ctx);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Ditambahkan ke "${pl.name}"')),
+                      SnackBar(content: Text('Added to "${pl.name}"')),
                     );
                   },
                 ),

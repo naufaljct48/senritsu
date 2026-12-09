@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/lyrics_service.dart';
+import '../data/services/network_type.dart';
 import '../data/services/romanizer_service.dart';
 import '../data/services/spotify_service.dart';
 import '../data/storage/local_storage.dart';
@@ -17,6 +18,11 @@ final innerTubeServiceProvider = Provider<InnerTubeService>((ref) {
   ref.onDispose(service.dispose);
   return service;
 });
+
+/// Mode is pushed by ThemeController (on load and on change).
+final dataSaverPolicyProvider = Provider<DataSaverPolicy>(
+  (ref) => DataSaverPolicy(),
+);
 
 final spotifyServiceProvider = Provider<SpotifyService>(
   (ref) => SpotifyService(),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/constants/app_constants.dart';
 import '../data/models/playlist.dart';
@@ -7,11 +9,24 @@ import '../data/services/spotify_service.dart';
 import '../data/storage/local_storage.dart';
 import 'providers.dart';
 
+/// The manual override wins, then the track's own id, then a remembered
+/// automatic match.
+String? knownVideoId(
+  Track track, {
+  required Map<String, String> overrides,
+  required Map<String, String> matches,
+}) {
+  final override = overrides[track.id];
+  if (override != null && override.isNotEmpty) return override;
+  return track.videoId ?? matches[track.id];
+}
+
 class LibraryState {
   final List<Track> likedTracks;
   final List<Track> recentTracks;
   final List<UserPlaylist> playlists;
   final Map<String, String> videoOverrides;
+  final Map<String, String> videoMatches;
   final String? spotifySpDc;
   final bool spotifyConnected;
   final String? spotifyAccountName;
@@ -26,6 +41,7 @@ class LibraryState {
     this.recentTracks = const [],
     this.playlists = const [],
     this.videoOverrides = const {},
+    this.videoMatches = const {},
     this.spotifySpDc,
     this.spotifyConnected = false,
     this.spotifyAccountName,
@@ -38,11 +54,18 @@ class LibraryState {
 
   bool isLiked(String trackId) => likedTracks.any((t) => t.id == trackId);
 
+  String? videoIdFor(Track track) => knownVideoId(
+        track,
+        overrides: videoOverrides,
+        matches: videoMatches,
+      );
+
   LibraryState copyWith({
     List<Track>? likedTracks,
     List<Track>? recentTracks,
     List<UserPlaylist>? playlists,
     Map<String, String>? videoOverrides,
+    Map<String, String>? videoMatches,
     String? spotifySpDc,
     bool clearSpotifySpDc = false,
     bool? spotifyConnected,
@@ -60,6 +83,7 @@ class LibraryState {
       recentTracks: recentTracks ?? this.recentTracks,
       playlists: playlists ?? this.playlists,
       videoOverrides: videoOverrides ?? this.videoOverrides,
+      videoMatches: videoMatches ?? this.videoMatches,
       spotifySpDc:
           clearSpotifySpDc ? null : (spotifySpDc ?? this.spotifySpDc),
       spotifyConnected: spotifyConnected ?? this.spotifyConnected,
@@ -92,6 +116,7 @@ class LibraryController extends StateNotifier<LibraryState> {
     final recent = await _storage.getRecentTracks();
     final playlists = await _storage.getPlaylists();
     final overrides = await _storage.getVideoOverrides();
+    final matches = await _storage.getVideoMatches();
     final spDc = await _storage.getSpotifySpDc();
     final (spTok, spExp, spName) = await _storage.getSpotifySessionMeta();
     final ytCookie = await _storage.getYtMusicCookie();
@@ -111,6 +136,7 @@ class LibraryController extends StateNotifier<LibraryState> {
       recentTracks: recent,
       playlists: playlists,
       videoOverrides: overrides,
+      videoMatches: {...matches, ...state.videoMatches},
       spotifySpDc: spDc,
       spotifyConnected:
           (spDc != null && spDc.isNotEmpty) || _spotify.hasValidToken,
@@ -375,6 +401,27 @@ class LibraryController extends StateNotifier<LibraryState> {
       ..[trackId] = videoId;
     state = state.copyWith(videoOverrides: updated);
     await _storage.saveVideoOverride(trackId, videoId);
+  }
+
+  Future<void> saveVideoMatch(String trackId, String videoId) async {
+    if (state.videoMatches[trackId] == videoId) return;
+    state = state.copyWith(
+      videoMatches: {...state.videoMatches, trackId: videoId},
+    );
+    await _storage.saveVideoMatch(trackId, videoId);
+  }
+
+  /// Returns [track] with its YouTube video id: a known one without network,
+  /// otherwise a search match that is remembered for later plays.
+  Future<Track> withVideoId(Track track) async {
+    final known = state.videoIdFor(track);
+    if (known != null) {
+      return known == track.videoId ? track : track.copyWith(videoId: known);
+    }
+    final matched = await _spotify.matchToYouTube(track, _innerTube);
+    final vid = matched.videoId;
+    if (vid != null && mounted) unawaited(saveVideoMatch(track.id, vid));
+    return matched;
   }
 
   Future<void> setPipedInstances(List<String> urls) async {

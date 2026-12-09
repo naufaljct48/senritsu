@@ -62,6 +62,8 @@ class _SplashOverlayState extends State<SplashOverlay> {
                     child: Image.asset(
                       'assets/icon/app_icon.png',
                       fit: BoxFit.cover,
+                      cacheWidth:
+                          (112 * MediaQuery.devicePixelRatioOf(context)).round(),
                     ),
                   ),
                 )

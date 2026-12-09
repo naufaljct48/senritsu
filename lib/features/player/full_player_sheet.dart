@@ -21,9 +21,16 @@ import 'fluid_background.dart';
 import 'lyrics_view.dart';
 
 void openFullPlayer(BuildContext context) {
+  // The shader backgrounds paint every pixel opaquely, so the shell beneath can
+  // stop rendering once the route is fully open (routes stay translucent while
+  // animating). A blurred custom photo can have soft, translucent edges, so
+  // that style keeps showing the shell through.
+  final style = ProviderScope.containerOf(context, listen: false)
+      .read(themeControllerProvider)
+      .backgroundStyle;
   Navigator.of(context).push(
     PageRouteBuilder<void>(
-      opaque: false,
+      opaque: style != BackgroundStyle.customPhoto,
       transitionDuration: const Duration(milliseconds: 380),
       reverseTransitionDuration: const Duration(milliseconds: 300),
       pageBuilder: (_, _, _) => const FullPlayerScreen(),
@@ -55,7 +62,6 @@ class FullPlayerScreen extends ConsumerStatefulWidget {
 class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
   bool _showLyrics = false;
   bool _immersiveCover = false;
-  double? _dragSeekMs;
 
   void _toggleImmersiveCover() {
     HapticFeedback.lightImpact();
@@ -65,58 +71,43 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
     });
   }
 
-  List<String> _getLiveLyricPeek(
-    LyricsResult lyrics,
-    Duration pos, {
-    required bool showRomanized,
-  }) {
-    if (!lyrics.hasSynced) return const [];
-    int idx = -1;
-    for (int i = 0; i < lyrics.synced.length; i++) {
-      if (pos >= lyrics.synced[i].timestamp) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    if (idx < 0) {
-      final firstNonEmpty = lyrics.synced
-          .where((e) => e.text.trim().isNotEmpty)
-          .take(2)
-          .toList();
-      if (firstNonEmpty.isEmpty) return const [];
-      final first = firstNonEmpty.first;
-      if (showRomanized &&
-          first.romanized != null &&
-          first.romanized!.isNotEmpty) {
-        return [first.text.trim(), first.romanized!.trim()];
-      }
-      return firstNonEmpty.map((e) => e.text.trim()).toList();
-    }
-
-    final active = lyrics.synced[idx];
-    if (active.text.trim().isNotEmpty &&
-        showRomanized &&
-        active.romanized != null &&
-        active.romanized!.isNotEmpty) {
-      return [active.text.trim(), active.romanized!.trim()];
-    }
-
-    final out = <String>[];
-    for (int j = idx; j < lyrics.synced.length && out.length < 2; j++) {
-      if (lyrics.synced[j].text.trim().isNotEmpty) {
-        out.add(lyrics.synced[j].text.trim());
-      }
-    }
-    return out;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final player = ref.watch(playerControllerProvider);
+    final (
+      track,
+      isPlaying,
+      isResolving,
+      isBuffering,
+      lyrics,
+      isLoadingLyrics,
+      albumDarkPalette,
+      albumLightPalette,
+      errorMessage,
+      shuffle,
+      repeatMode,
+      hasSleepTimer,
+      queueLength,
+    ) = ref.watch(
+      playerControllerProvider.select(
+        (s) => (
+          s.currentTrack,
+          s.isPlaying,
+          s.isResolving,
+          s.isBuffering,
+          s.lyrics,
+          s.isLoadingLyrics,
+          s.albumDarkPalette,
+          s.albumLightPalette,
+          s.errorMessage,
+          s.shuffle,
+          s.repeatMode,
+          s.hasSleepTimer,
+          s.queue.length,
+        ),
+      ),
+    );
     final themeSettings = ref.watch(themeControllerProvider);
     final lib = ref.watch(libraryControllerProvider);
-    final track = player.currentTrack;
     final c = context.senritsu;
     final isDark = context.isDarkTheme;
 
@@ -126,13 +117,9 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
 
     final isLiked = lib.isLiked(track.id);
     final bgColors = themeSettings.backgroundStyle == BackgroundStyle.albumFluid
-        ? (isDark ? player.albumDarkPalette : player.albumLightPalette)
+        ? (isDark ? albumDarkPalette : albumLightPalette)
         : themeSettings.backgroundStyle.presetColors(isDark);
 
-    final totalMs =
-        player.duration.inMilliseconds.toDouble().clamp(1.0, double.infinity);
-    final currentMs = (_dragSeekMs ?? player.position.inMilliseconds.toDouble())
-        .clamp(0.0, totalMs);
     final isImmersive = _immersiveCover && !_showLyrics;
     final primaryInk = isImmersive ? const Color(0xFFF4EFE6) : c.inkPrimary;
     final secondaryInk =
@@ -143,13 +130,6 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       track.title,
       contextHint: track.artist,
     );
-    final lyricPeek = isImmersive
-        ? _getLiveLyricPeek(
-            player.lyrics,
-            player.position,
-            showRomanized: themeSettings.showRomanized,
-          )
-        : const <String>[];
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -169,6 +149,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
           customPhotoPath: themeSettings.customPhotoPath,
           blurSigma: themeSettings.backgroundBlur,
           dimOpacity: themeSettings.backgroundDim,
+          animate: isPlaying,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -295,9 +276,8 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                         child: _showLyrics
                             ? SyncedLyricsView(
                                 key: const ValueKey('lyrics'),
-                                lyrics: player.lyrics,
-                                isLoading: player.isLoadingLyrics,
-                                position: player.position,
+                                lyrics: lyrics,
+                                isLoading: isLoadingLyrics,
                                 showRomanized: themeSettings.showRomanized,
                                 onToggleRomanized: () => ref
                                     .read(themeControllerProvider.notifier)
@@ -318,20 +298,20 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                 : _ArtworkCenter(
                                     key: const ValueKey('artwork'),
                                     track: track,
-                                    isPlaying: player.isPlaying,
+                                    isPlaying: isPlaying,
                                     onTap: _toggleImmersiveCover,
                                   ),
                       ),
                     ),
 
-                    if (player.errorMessage != null)
+                    if (errorMessage != null)
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 24,
                           vertical: 4,
                         ),
                         child: Text(
-                          player.errorMessage!,
+                          errorMessage,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.center,
@@ -547,49 +527,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                     ),
 
                     // Scrub Slider & Mono Timestamps
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Column(
-                        children: [
-                          Slider(
-                            value: currentMs,
-                            min: 0,
-                            max: totalMs,
-                            onChanged: (v) => setState(() => _dragSeekMs = v),
-                            onChangeEnd: (v) {
-                              setState(() => _dragSeekMs = null);
-                              ref
-                                  .read(playerControllerProvider.notifier)
-                                  .seek(Duration(milliseconds: v.round()));
-                            },
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  formatDuration(
-                                    Duration(milliseconds: currentMs.round()),
-                                  ),
-                                  style: AppTheme.monoFont(
-                                    fontSize: 11,
-                                    color: mutedInk,
-                                  ),
-                                ),
-                                Text(
-                                  formatDuration(player.duration),
-                                  style: AppTheme.monoFont(
-                                    fontSize: 11,
-                                    color: mutedInk,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    _SeekBar(mutedInk: mutedInk),
 
                     const SizedBox(height: 6),
 
@@ -604,7 +542,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                               ReiconIcons.shuffle,
                               size: 19,
                               color:
-                                  player.shuffle ? c.accentPrimary : mutedInk,
+                                  shuffle ? c.accentPrimary : mutedInk,
                             ),
                             onPressed: () {
                               HapticFeedback.selectionClick();
@@ -659,15 +597,15 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                   BoxShadow(
                                     color: c.accentPrimary
                                         .withValues(alpha: 0.35),
-                                    blurRadius: player.isPlaying ? 22 : 10,
-                                    spreadRadius: player.isPlaying ? 2 : 0,
+                                    blurRadius: isPlaying ? 22 : 10,
+                                    spreadRadius: isPlaying ? 2 : 0,
                                   ),
                                 ],
                               ),
                               child: Center(
-                                child: player.isResolving ||
-                                        (player.isBuffering &&
-                                            !player.isPlaying)
+                                child: isResolving ||
+                                        (isBuffering &&
+                                            !isPlaying)
                                     ? SizedBox(
                                         width: 24,
                                         height: 24,
@@ -679,7 +617,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                         ),
                                       )
                                     : Icon(
-                                        player.isPlaying
+                                        isPlaying
                                             ? Icons.pause_rounded
                                             : Icons.play_arrow_rounded,
                                         size: 34,
@@ -718,11 +656,11 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           ),
                           IconButton(
                             icon: Icon(
-                              player.repeatMode == SenritsuRepeatMode.one
+                              repeatMode == SenritsuRepeatMode.one
                                   ? ReiconIcons.repeatOne
                                   : ReiconIcons.repeat,
                               size: 19,
-                              color: player.repeatMode != SenritsuRepeatMode.off
+                              color: repeatMode != SenritsuRepeatMode.off
                                   ? c.accentPrimary
                                   : mutedInk,
                             ),
@@ -738,8 +676,11 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                     ),
 
                     // Subtle live 2-line synced lyrics peek in Immersive Mode (Attachment 2 center!)
-                    if (isImmersive && lyricPeek.isNotEmpty)
-                      GestureDetector(
+                    if (isImmersive)
+                      _ImmersiveLyricPeek(
+                        showRomanized: themeSettings.showRomanized,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
                         onTap: () {
                           HapticFeedback.selectionClick();
                           setState(() {
@@ -747,36 +688,6 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             _showLyrics = true;
                           });
                         },
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(28, 12, 28, 4),
-                          child: Column(
-                            children: [
-                              Text(
-                                lyricPeek.first,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: AppTheme.displayFont(
-                                  fontSize: 15.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: primaryInk.withValues(alpha: 0.78),
-                                ),
-                              ),
-                              if (lyricPeek.length > 1)
-                                Text(
-                                  lyricPeek[1],
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: AppTheme.displayFont(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w400,
-                                    color: secondaryInk.withValues(alpha: 0.45),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
                       ),
 
                     const SizedBox(height: 12),
@@ -807,13 +718,13 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           ),
                           _UtilityPill(
                             icon: ReiconIcons.moonStars,
-                            label: player.hasSleepTimer ? 'Timer On' : 'Sleep',
-                            active: player.hasSleepTimer,
+                            label: hasSleepTimer ? 'Timer On' : 'Sleep',
+                            active: hasSleepTimer,
                             onTap: () => _openSleepTimerSheet(context),
                           ),
                           _UtilityPill(
                             icon: ReiconIcons.playlist,
-                            label: 'Queue (${player.queue.length})',
+                            label: 'Queue ($queueLength)',
                             active: false,
                             onTap: () => _openQueueSheet(context),
                           ),
@@ -882,7 +793,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
               for (final mins in [15, 30, 45, 60])
                 ListTile(
                   leading: Icon(ReiconIcons.clock, color: c.accentPrimary),
-                  title: Text('$mins menit'),
+                  title: Text('$mins min'),
                   onTap: () {
                     ref
                         .read(playerControllerProvider.notifier)
@@ -892,7 +803,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                 ),
               ListTile(
                 leading: Icon(ReiconIcons.musicNote, color: c.accentSecondary),
-                title: const Text('Berhenti setelah lagu ini selesai'),
+                title: const Text('Stop after this track'),
                 onTap: () {
                   ref
                       .read(playerControllerProvider.notifier)
@@ -902,7 +813,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
               ),
               ListTile(
                 leading: Icon(ReiconIcons.closeCircle, color: c.inkMuted),
-                title: const Text('Matikan Sleep Timer'),
+                title: const Text('Turn Off Sleep Timer'),
                 onTap: () {
                   ref
                       .read(playerControllerProvider.notifier)
@@ -964,7 +875,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             ),
                           ),
                           Text(
-                            '${queue.length} tracks • tahan & geser ≡ untuk atur urutan',
+                            '${queue.length} tracks • hold & drag ≡ to reorder',
                             style: AppTheme.bodyFont(
                               fontSize: 11,
                               color: c.inkMuted,
@@ -1156,12 +1067,12 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Ganti Sumber Audio',
+                  'Change Audio Source',
                   style: AppTheme.displayFont(fontSize: 20, color: c.inkPrimary),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Pilih versi audio YouTube yang paling pas — pilihanmu disimpan otomatis.',
+                  'Pick the YouTube audio version that fits best — your choice is saved.',
                   style: AppTheme.bodyFont(fontSize: 12.5, color: c.inkSecondary),
                 ),
                 const SizedBox(height: 12),
@@ -1175,7 +1086,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       final list = snap.data ?? [];
                       if (list.isEmpty) {
                         return const Center(
-                          child: Text('Tidak ditemukan alternatif audio.'),
+                          child: Text('No alternative audio found.'),
                         );
                       }
                       return ListView.builder(
@@ -1219,6 +1130,174 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Seek slider + timestamps; the only part of the screen that follows position.
+class _SeekBar extends ConsumerStatefulWidget {
+  final Color mutedInk;
+
+  const _SeekBar({required this.mutedInk});
+
+  @override
+  ConsumerState<_SeekBar> createState() => _SeekBarState();
+}
+
+class _SeekBarState extends ConsumerState<_SeekBar> {
+  double? _dragSeekMs;
+
+  @override
+  Widget build(BuildContext context) {
+    final (position, duration) = ref.watch(
+      playerControllerProvider.select((s) => (s.position, s.duration)),
+    );
+    final totalMs =
+        duration.inMilliseconds.toDouble().clamp(1.0, double.infinity);
+    final currentMs = (_dragSeekMs ?? position.inMilliseconds.toDouble())
+        .clamp(0.0, totalMs);
+
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Column(
+          children: [
+            Slider(
+              value: currentMs,
+              min: 0,
+              max: totalMs,
+              onChanged: (v) => setState(() => _dragSeekMs = v),
+              onChangeEnd: (v) {
+                setState(() => _dragSeekMs = null);
+                ref
+                    .read(playerControllerProvider.notifier)
+                    .seek(Duration(milliseconds: v.round()));
+              },
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    formatDuration(Duration(milliseconds: currentMs.round())),
+                    style: AppTheme.monoFont(
+                      fontSize: 11,
+                      color: widget.mutedInk,
+                    ),
+                  ),
+                  Text(
+                    formatDuration(duration),
+                    style: AppTheme.monoFont(
+                      fontSize: 11,
+                      color: widget.mutedInk,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Live 2-line lyric peek for immersive mode; rebuilds only when the active
+/// lyric line changes.
+class _ImmersiveLyricPeek extends ConsumerWidget {
+  final bool showRomanized;
+  final Color primaryInk;
+  final Color secondaryInk;
+  final VoidCallback onTap;
+
+  const _ImmersiveLyricPeek({
+    required this.showRomanized,
+    required this.primaryInk,
+    required this.secondaryInk,
+    required this.onTap,
+  });
+
+  static List<String> _peekLines(
+    LyricsResult lyrics,
+    int idx, {
+    required bool showRomanized,
+  }) {
+    if (!lyrics.hasSynced) return const [];
+    if (idx < 0) {
+      final firstNonEmpty = lyrics.synced
+          .where((e) => e.text.trim().isNotEmpty)
+          .take(2)
+          .toList();
+      if (firstNonEmpty.isEmpty) return const [];
+      final first = firstNonEmpty.first;
+      if (showRomanized &&
+          first.romanized != null &&
+          first.romanized!.isNotEmpty) {
+        return [first.text.trim(), first.romanized!.trim()];
+      }
+      return firstNonEmpty.map((e) => e.text.trim()).toList();
+    }
+
+    final active = lyrics.synced[idx];
+    if (active.text.trim().isNotEmpty &&
+        showRomanized &&
+        active.romanized != null &&
+        active.romanized!.isNotEmpty) {
+      return [active.text.trim(), active.romanized!.trim()];
+    }
+
+    final out = <String>[];
+    for (int j = idx; j < lyrics.synced.length && out.length < 2; j++) {
+      if (lyrics.synced[j].text.trim().isNotEmpty) {
+        out.add(lyrics.synced[j].text.trim());
+      }
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (lyrics, idx) = ref.watch(
+      playerControllerProvider.select(
+        (s) => (s.lyrics, findActiveLyricIndex(s.lyrics.synced, s.position)),
+      ),
+    );
+    final peek = _peekLines(lyrics, idx, showRomanized: showRomanized);
+    if (peek.isEmpty) return const SizedBox.shrink();
+
+    return GestureDetector(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(28, 12, 28, 4),
+        child: Column(
+          children: [
+            Text(
+              peek.first,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: AppTheme.displayFont(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: primaryInk.withValues(alpha: 0.78),
+              ),
+            ),
+            if (peek.length > 1)
+              Text(
+                peek[1],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: AppTheme.displayFont(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w400,
+                  color: secondaryInk.withValues(alpha: 0.45),
+                ),
+              ),
+          ],
         ),
       ),
     );

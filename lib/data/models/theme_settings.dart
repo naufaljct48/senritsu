@@ -100,6 +100,8 @@ extension BackgroundStyleMeta on BackgroundStyle {
   }
 }
 
+enum DataSaverMode { off, cellularOnly, always }
+
 class ThemeSettings {
   final ThemeMode themeMode;
   final AppPalette palette;
@@ -108,6 +110,8 @@ class ThemeSettings {
   final double backgroundBlur;
   final double backgroundDim;
   final bool autoQueueEnabled;
+  final DataSaverMode dataSaverMode;
+  final bool allowVideoFallback;
   final int maxStreamCacheMb;
   final bool showRomanized;
 
@@ -119,6 +123,8 @@ class ThemeSettings {
     this.backgroundBlur = 18.0,
     this.backgroundDim = 0.35,
     this.autoQueueEnabled = true,
+    this.dataSaverMode = DataSaverMode.cellularOnly,
+    this.allowVideoFallback = false,
     this.maxStreamCacheMb = 500,
     this.showRomanized = true,
   });
@@ -132,6 +138,8 @@ class ThemeSettings {
     double? backgroundBlur,
     double? backgroundDim,
     bool? autoQueueEnabled,
+    DataSaverMode? dataSaverMode,
+    bool? allowVideoFallback,
     int? maxStreamCacheMb,
     bool? showRomanized,
   }) {
@@ -144,6 +152,8 @@ class ThemeSettings {
       backgroundBlur: backgroundBlur ?? this.backgroundBlur,
       backgroundDim: backgroundDim ?? this.backgroundDim,
       autoQueueEnabled: autoQueueEnabled ?? this.autoQueueEnabled,
+      dataSaverMode: dataSaverMode ?? this.dataSaverMode,
+      allowVideoFallback: allowVideoFallback ?? this.allowVideoFallback,
       maxStreamCacheMb: maxStreamCacheMb ?? this.maxStreamCacheMb,
       showRomanized: showRomanized ?? this.showRomanized,
     );
@@ -157,6 +167,8 @@ class ThemeSettings {
         'backgroundBlur': backgroundBlur,
         'backgroundDim': backgroundDim,
         'autoQueueEnabled': autoQueueEnabled,
+        'dataSaverMode': dataSaverMode.name,
+        'allowVideoFallback': allowVideoFallback,
         'maxStreamCacheMb': maxStreamCacheMb,
         'showRomanized': showRomanized,
       };
@@ -178,6 +190,11 @@ class ThemeSettings {
         backgroundBlur: ((json['backgroundBlur'] as num?) ?? 18.0).toDouble(),
         backgroundDim: ((json['backgroundDim'] as num?) ?? 0.35).toDouble(),
         autoQueueEnabled: (json['autoQueueEnabled'] as bool?) ?? true,
+        dataSaverMode: DataSaverMode.values.firstWhere(
+          (m) => m.name == json['dataSaverMode'],
+          orElse: () => DataSaverMode.cellularOnly,
+        ),
+        allowVideoFallback: (json['allowVideoFallback'] as bool?) ?? false,
         maxStreamCacheMb: (json['maxStreamCacheMb'] as int?) ?? 500,
         showRomanized: (json['showRomanized'] as bool?) ?? true,
       );

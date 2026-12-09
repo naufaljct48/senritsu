@@ -2,7 +2,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
-import '../data/services/spotify_service.dart';
 import 'library_controller.dart';
 import 'providers.dart';
 
@@ -10,15 +9,23 @@ class DownloadState {
   final Set<String> downloadedKeys;
   final Set<String> downloadingKeys;
   final int totalBytes;
+  final Map<String, String> videoOverrides;
+  final Map<String, String> videoMatches;
 
   const DownloadState({
     this.downloadedKeys = const {},
     this.downloadingKeys = const {},
     this.totalBytes = 0,
+    this.videoOverrides = const {},
+    this.videoMatches = const {},
   });
 
+  String videoIdFor(Track track) =>
+      knownVideoId(track, overrides: videoOverrides, matches: videoMatches) ??
+      track.id;
+
   String _keyFor(Track track) =>
-      (track.videoId ?? track.id).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+      videoIdFor(track).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
   bool isDownloaded(Track track) => downloadedKeys.contains(_keyFor(track));
   bool isDownloading(Track track) => downloadingKeys.contains(_keyFor(track));
@@ -27,11 +34,15 @@ class DownloadState {
     Set<String>? downloadedKeys,
     Set<String>? downloadingKeys,
     int? totalBytes,
+    Map<String, String>? videoOverrides,
+    Map<String, String>? videoMatches,
   }) {
     return DownloadState(
       downloadedKeys: downloadedKeys ?? this.downloadedKeys,
       downloadingKeys: downloadingKeys ?? this.downloadingKeys,
       totalBytes: totalBytes ?? this.totalBytes,
+      videoOverrides: videoOverrides ?? this.videoOverrides,
+      videoMatches: videoMatches ?? this.videoMatches,
     );
   }
 }
@@ -42,14 +53,26 @@ class DownloadController extends StateNotifier<DownloadState> {
   final Ref _ref;
   final SenritsuAudioHandler _audioHandler;
   final InnerTubeService _innerTube;
-  final SpotifyService _spotify;
 
   DownloadController(
     this._ref,
     this._audioHandler,
     this._innerTube,
-    this._spotify,
   ) : super(const DownloadState()) {
+    _ref.listen<LibraryState>(
+      libraryControllerProvider,
+      (prev, next) {
+        if (identical(prev?.videoOverrides, next.videoOverrides) &&
+            identical(prev?.videoMatches, next.videoMatches)) {
+          return;
+        }
+        state = state.copyWith(
+          videoOverrides: next.videoOverrides,
+          videoMatches: next.videoMatches,
+        );
+      },
+      fireImmediately: true,
+    );
     refresh();
   }
 
@@ -65,13 +88,8 @@ class DownloadController extends StateNotifier<DownloadState> {
 
   Future<bool> downloadTrack(Track track) async {
     final lib = _ref.read(libraryControllerProvider);
-    Track resolved = track;
-    final overrideId = lib.videoOverrides[track.id];
-    if (overrideId != null) {
-      resolved = track.copyWith(videoId: overrideId);
-    } else if (resolved.videoId == null) {
-      resolved = await _spotify.matchToYouTube(resolved, _innerTube);
-    }
+    final resolved =
+        await _ref.read(libraryControllerProvider.notifier).withVideoId(track);
 
     final vid = resolved.videoId;
     if (vid == null) return false;
@@ -85,9 +103,11 @@ class DownloadController extends StateNotifier<DownloadState> {
     );
 
     try {
+      // Offline downloads are explicit and permanent: always normal quality.
       final stream = await _innerTube.resolveAudioStream(
         vid,
         pipedInstances: lib.pipedInstances,
+        lowQuality: false,
       );
       if (stream == null) return false;
 
@@ -120,8 +140,7 @@ class DownloadController extends StateNotifier<DownloadState> {
   }
 
   Future<void> removeDownload(Track track) async {
-    final id = track.videoId ?? track.id;
-    await _audioHandler.removeOfflineDownload(id);
+    await _audioHandler.removeOfflineDownload(state.videoIdFor(track));
     await refresh();
   }
 
@@ -137,6 +156,5 @@ final downloadControllerProvider =
     ref,
     ref.read(audioHandlerProvider),
     ref.read(innerTubeServiceProvider),
-    ref.read(spotifyServiceProvider),
   );
 });

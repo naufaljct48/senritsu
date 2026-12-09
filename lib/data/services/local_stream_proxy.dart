@@ -4,6 +4,7 @@ import 'package:path_provider/path_provider.dart';
 
 class _DownloadJob {
   final String videoId;
+  final bool lowQuality;
   final File partFile;
   final File finalFile;
   final Uri upstreamUri;
@@ -18,6 +19,7 @@ class _DownloadJob {
 
   _DownloadJob({
     required this.videoId,
+    this.lowQuality = false,
     required this.partFile,
     required this.finalFile,
     required this.upstreamUri,
@@ -39,6 +41,9 @@ class _DownloadJob {
 
 class _ProxiedTarget {
   final String videoId;
+  /// Saver-quality target: may be served from, and downloads into, the
+  /// `.lo.audio` cache file.
+  final bool lowQuality;
   final Uri upstreamUri;
   final Map<String, String> headers;
   int? totalLength;
@@ -46,6 +51,7 @@ class _ProxiedTarget {
 
   _ProxiedTarget({
     required this.videoId,
+    this.lowQuality = false,
     required this.upstreamUri,
     required this.headers,
     this.totalLength,
@@ -68,8 +74,16 @@ class LocalStreamProxy {
   HttpServer? _server;
   Directory? _cacheDir;
   Directory? _downloadsDir;
+
+  /// Directories default to path_provider's; tests pass their own.
+  LocalStreamProxy({Directory? cacheDir, Directory? downloadsDir})
+      : _cacheDir = cacheDir,
+        _downloadsDir = downloadsDir;
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 12);
+  /// Upstream stall limit: no response headers / no body bytes for this long
+  /// fails the download job.
+  static const _idleTimeout = Duration(seconds: 30);
   final Map<String, _ProxiedTarget> _targets = {};
   final Map<String, _DownloadJob> _activeDownloads = {};
   int _counter = 0;
@@ -126,13 +140,18 @@ class LocalStreamProxy {
   String _safeId(String videoId) =>
       videoId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
-  File _cacheFinalFile(String videoId) => File(
-        '${_cacheDir!.path}${Platform.pathSeparator}${_safeId(videoId)}.audio',
+  // Saver-quality cache files are `<safeId>.lo.audio` / `.lo.part`. `_safeId`
+  // has no dots, so they never collide with a normal file, and the LRU, stats,
+  // clear and migration code (all `.audio` / `.part` suffix matches) cover them.
+  File _cacheFinalFile(String videoId, {bool low = false}) => File(
+        '${_cacheDir!.path}${Platform.pathSeparator}${_safeId(videoId)}${low ? '.lo' : ''}.audio',
       );
 
-  File _cachePartFile(String videoId) => File(
-        '${_cacheDir!.path}${Platform.pathSeparator}${_safeId(videoId)}.part',
+  File _cachePartFile(String videoId, {bool low = false}) => File(
+        '${_cacheDir!.path}${Platform.pathSeparator}${_safeId(videoId)}${low ? '.lo' : ''}.part',
       );
+
+  String _jobKey(String videoId, bool low) => low ? '$videoId|lo' : videoId;
 
   File _downloadFinalFile(String videoId) => File(
         '${_downloadsDir!.path}${Platform.pathSeparator}${_safeId(videoId)}.audio',
@@ -142,7 +161,12 @@ class LocalStreamProxy {
         '${_downloadsDir!.path}${Platform.pathSeparator}${_safeId(videoId)}.part',
       );
 
-  Future<File?> _findExistingLocalFile(String videoId) async {
+  /// Permanent download → normal cache file → saver cache file (only when
+  /// [allowLowQuality], i.e. data saver is active).
+  Future<File?> _findExistingLocalFile(
+    String videoId, {
+    bool allowLowQuality = false,
+  }) async {
     _downloadsDir ??= await _initDownloadsDir();
     final perm = _downloadFinalFile(videoId);
     if (await perm.exists() && (await perm.length()) > 4096) return perm;
@@ -151,11 +175,20 @@ class LocalStreamProxy {
     final cached = _cacheFinalFile(videoId);
     if (await cached.exists() && (await cached.length()) > 4096) return cached;
 
+    if (allowLowQuality) {
+      final low = _cacheFinalFile(videoId, low: true);
+      if (await low.exists() && (await low.length()) > 4096) return low;
+    }
+
     return null;
   }
 
-  Future<bool> isCached(String videoId) async =>
-      (await _findExistingLocalFile(videoId)) != null;
+  Future<bool> isCached(String videoId, {bool allowLowQuality = false}) async =>
+      (await _findExistingLocalFile(
+        videoId,
+        allowLowQuality: allowLowQuality,
+      )) !=
+      null;
 
   Future<bool> isDownloadedOffline(String videoId) async {
     _downloadsDir ??= await _initDownloadsDir();
@@ -180,14 +213,21 @@ class LocalStreamProxy {
   }
 
   /// Serves an already-downloaded or cached local track with ZERO network calls.
-  Future<String?> registerCachedOnly(String videoId) async {
+  Future<String?> registerCachedOnly(
+    String videoId, {
+    bool allowLowQuality = false,
+  }) async {
     await ensureStarted();
-    final existing = await _findExistingLocalFile(videoId);
+    final existing = await _findExistingLocalFile(
+      videoId,
+      allowLowQuality: allowLowQuality,
+    );
     if (existing == null) return null;
 
     final key = 'c${++_counter}';
     _targets[key] = _ProxiedTarget(
       videoId: videoId,
+      lowQuality: allowLowQuality,
       upstreamUri: Uri.parse('http://localhost/cached'),
       headers: const {},
       totalLength: await existing.length(),
@@ -200,10 +240,13 @@ class LocalStreamProxy {
   }
 
   /// Registers a track for playback and kicks off progressive caching immediately.
+  /// [lowQuality]: [upstreamUrl] is a saver-quality stream; it is cached as
+  /// `.lo.audio`, and an existing `.lo.audio` may be served instead.
   Future<String> registerTrack({
     required String videoId,
     required String upstreamUrl,
     Map<String, String> headers = const {},
+    bool lowQuality = false,
   }) async {
     await ensureStarted();
     final key = 's${++_counter}';
@@ -217,6 +260,7 @@ class LocalStreamProxy {
 
     final target = _ProxiedTarget(
       videoId: videoId,
+      lowQuality: lowQuality,
       upstreamUri: uri,
       headers: headers,
       totalLength: clenParam,
@@ -224,7 +268,10 @@ class LocalStreamProxy {
     );
     _targets[key] = target;
 
-    final existing = await _findExistingLocalFile(videoId);
+    final existing = await _findExistingLocalFile(
+      videoId,
+      allowLowQuality: lowQuality,
+    );
     if (existing != null) {
       target.totalLength = await existing.length();
       if (existing.path.startsWith(_cacheDir!.path)) {
@@ -283,22 +330,25 @@ class LocalStreamProxy {
   }
 
   void _startBackgroundDownload(_ProxiedTarget target, {required bool permanent}) {
-    if (_activeDownloads.containsKey(target.videoId)) return;
+    final low = target.lowQuality && !permanent;
+    final key = _jobKey(target.videoId, low);
+    if (_activeDownloads.containsKey(key)) return;
 
     final job = _DownloadJob(
       videoId: target.videoId,
+      lowQuality: low,
       partFile: permanent
           ? _downloadPartFile(target.videoId)
-          : _cachePartFile(target.videoId),
+          : _cachePartFile(target.videoId, low: low),
       finalFile: permanent
           ? _downloadFinalFile(target.videoId)
-          : _cacheFinalFile(target.videoId),
+          : _cacheFinalFile(target.videoId, low: low),
       upstreamUri: target.upstreamUri,
       headers: target.headers,
       totalLength: target.totalLength,
       contentType: target.contentType,
     );
-    _activeDownloads[target.videoId] = job;
+    _activeDownloads[key] = job;
     unawaited(_runDownloadJob(job, enforceLru: !permanent));
   }
 
@@ -327,7 +377,7 @@ class LocalStreamProxy {
         if (res.contentLength > 0) {
           job.totalLength = res.contentLength;
         }
-        await for (final chunk in res) {
+        await for (final chunk in res.timeout(_idleTimeout)) {
           await raf.writeFrom(chunk);
           job.bytesWritten += chunk.length;
           job.notify();
@@ -354,7 +404,7 @@ class LocalStreamProxy {
           final ct = chunkRes.headers.value(HttpHeaders.contentTypeHeader);
           if (ct != null && ct.isNotEmpty) job.contentType = ct;
           int got = 0;
-          await for (final chunk in chunkRes) {
+          await for (final chunk in chunkRes.timeout(_idleTimeout)) {
             await raf.writeFrom(chunk);
             job.bytesWritten += chunk.length;
             got += chunk.length;
@@ -386,6 +436,14 @@ class LocalStreamProxy {
         await job.partFile.rename(job.finalFile.path);
         job.isCompleted = true;
         job.notify();
+        if (!job.lowQuality && _cacheDir != null) {
+          final low = _cacheFinalFile(job.videoId, low: true);
+          if (await low.exists()) {
+            try {
+              await low.delete();
+            } catch (_) {}
+          }
+        }
         if (enforceLru) {
           unawaited(_enforceLruLimit());
         }
@@ -404,7 +462,8 @@ class LocalStreamProxy {
         await raf?.close();
       } catch (_) {}
       job.closeNotifier();
-      _activeDownloads.remove(job.videoId);
+      final key = _jobKey(job.videoId, job.lowQuality);
+      if (identical(_activeDownloads[key], job)) _activeDownloads.remove(key);
     }
   }
 
@@ -427,20 +486,25 @@ class LocalStreamProxy {
     Map<String, String> headers, {
     String? rangeHeader,
   }) async {
+    HttpClientRequest? req;
     try {
-      final req = await _client.openUrl('GET', uri);
+      req = await _client.openUrl('GET', uri);
       req.followRedirects = true;
-      headers.forEach((k, v) => req.headers.set(k, v));
+      headers.forEach(req.headers.set);
       if (rangeHeader != null) {
         req.headers.set(HttpHeaders.rangeHeader, rangeHeader);
       }
-      final res = await req.close();
+      final res = await req.close().timeout(_idleTimeout);
       if (res.statusCode == HttpStatus.ok ||
           res.statusCode == HttpStatus.partialContent) {
         return res;
       }
       await res.drain<void>();
       return null;
+    } on TimeoutException {
+      // A stalled upstream fails the job; the Range fallbacks would only stall too.
+      req?.abort();
+      rethrow;
     } catch (_) {
       return null;
     }
@@ -461,16 +525,22 @@ class LocalStreamProxy {
       return;
     }
 
-    final existing = await _findExistingLocalFile(target.videoId);
+    final existing = await _findExistingLocalFile(
+      target.videoId,
+      allowLowQuality: target.lowQuality,
+    );
     if (existing != null) {
       await _serveCompleteLocalFile(req, existing, target.contentType);
       return;
     }
 
     _startBackgroundDownload(target, permanent: false);
-    final job = _activeDownloads[target.videoId];
+    final job = _activeDownloads[_jobKey(target.videoId, target.lowQuality)];
     if (job == null) {
-      final afterCheck = await _findExistingLocalFile(target.videoId);
+      final afterCheck = await _findExistingLocalFile(
+        target.videoId,
+        allowLowQuality: target.lowQuality,
+      );
       if (afterCheck != null) {
         await _serveCompleteLocalFile(req, afterCheck, target.contentType);
         return;
@@ -600,24 +670,15 @@ class LocalStreamProxy {
           final readEndExclusive = end >= 0
               ? (available < end + 1 ? available : end + 1)
               : available;
-          final raf = await file.open(mode: FileMode.read);
-          try {
-            await raf.setPosition(cursor);
-            final toRead = readEndExclusive - cursor;
-            const bufStep = 64 * 1024;
-            int remaining = toRead;
-            while (remaining > 0) {
-              final chunk =
-                  await raf.read(remaining > bufStep ? bufStep : remaining);
-              if (chunk.isEmpty) break;
-              req.response.add(chunk);
+          // addStream pauses the file read while the socket is busy, so a fast
+          // download never queues the rest of the track in memory.
+          await req.response.addStream(
+            file.openRead(cursor, readEndExclusive).map((chunk) {
               cursor += chunk.length;
-              remaining -= chunk.length;
-            }
-            await req.response.flush();
-          } finally {
-            await raf.close();
-          }
+              return chunk;
+            }),
+          );
+          await req.response.flush();
           continue;
         }
 

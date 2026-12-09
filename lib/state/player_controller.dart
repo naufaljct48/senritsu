@@ -8,7 +8,6 @@ import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/lyrics_service.dart';
-import '../data/services/spotify_service.dart';
 import 'library_controller.dart';
 import 'providers.dart';
 import 'theme_controller.dart';
@@ -109,17 +108,66 @@ class PlayerUiState {
   }
 }
 
+/// Shuffle picks the next track at random; keeping the pick made for the
+/// pre-resolve makes the advance play the track that was pre-resolved.
+class NextTrackPlanner {
+  NextTrackPlanner([Random? rng]) : _rng = rng ?? Random();
+
+  final Random _rng;
+  int? _index;
+  String? _trackId;
+
+  void invalidate() {
+    _index = null;
+    _trackId = null;
+  }
+
+  int? nextIndex(PlayerUiState s) {
+    final planned = _index;
+    if (s.shuffle &&
+        planned != null &&
+        planned < s.queue.length &&
+        planned != s.currentIndex &&
+        s.queue[planned].id == _trackId) {
+      return planned;
+    }
+    final next = _compute(s);
+    _index = next;
+    _trackId = next == null ? null : s.queue[next].id;
+    return next;
+  }
+
+  int? _compute(PlayerUiState s) {
+    if (s.queue.isEmpty) return null;
+    if (s.shuffle && s.queue.length > 1) {
+      int candidate;
+      do {
+        candidate = _rng.nextInt(s.queue.length);
+      } while (candidate == s.currentIndex);
+      return candidate;
+    }
+    if (s.currentIndex + 1 < s.queue.length) {
+      return s.currentIndex + 1;
+    }
+    if (s.repeatMode == SenritsuRepeatMode.all) {
+      return 0;
+    }
+    return null;
+  }
+}
+
 class PlayerController extends StateNotifier<PlayerUiState> {
   final Ref _ref;
   final SenritsuAudioHandler _audioHandler;
   final InnerTubeService _innerTube;
-  final SpotifyService _spotify;
   final LyricsService _lyrics;
 
   final List<StreamSubscription<dynamic>> _subs = [];
-  final Random _rng = Random();
+  final NextTrackPlanner _nextPlanner = NextTrackPlanner();
+  late final AppLifecycleListener _lifecycle;
   Timer? _sleepTimer;
   String? _preResolvedForTrackId;
+  String? _uiExtrasTrackId;
   bool _isAdvancing = false;
   DateTime _lastPositionEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastEmittedPosition = Duration.zero;
@@ -128,10 +176,32 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     this._ref,
     this._audioHandler,
     this._innerTube,
-    this._spotify,
     this._lyrics,
   ) : super(const PlayerUiState()) {
+    _lifecycle = AppLifecycleListener(onResume: _loadUiExtrasIfStale);
     _wireAudioCallbacks();
+  }
+
+  static bool get _isForeground {
+    final s = WidgetsBinding.instance.lifecycleState;
+    return s == null || s == AppLifecycleState.resumed;
+  }
+
+  /// Throttles position pushes into UI state: ~5/s in the foreground, at most
+  /// 1/s otherwise. Track starts (zero) and seeks always go through at once.
+  static bool shouldEmitPosition({
+    required Duration position,
+    required Duration lastEmitted,
+    required Duration sinceLastEmit,
+    required bool foreground,
+  }) {
+    if (position == Duration.zero) return true;
+    // In the background normal progress between emits nears a second, so a
+    // jump is measured against wall-clock progress there.
+    final drift =
+        position - lastEmitted - (foreground ? Duration.zero : sinceLastEmit);
+    if (drift.abs() >= const Duration(milliseconds: 900)) return true;
+    return sinceLastEmit >= Duration(milliseconds: foreground ? 200 : 1000);
   }
 
   void _wireAudioCallbacks() {
@@ -170,12 +240,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       _audioHandler.player.stream.position.listen((pos) {
         if (!mounted) return;
         final now = DateTime.now();
-        final deltaMs = (pos.inMilliseconds - _lastEmittedPosition.inMilliseconds).abs();
-        // Throttle steady playback position updates to ~5fps (200ms) while keeping
-        // seeks/jumps (>900ms) and track starts instantaneous — cuts Riverpod/GC churn ~75%!
-        if (pos == Duration.zero ||
-            deltaMs >= 900 ||
-            now.difference(_lastPositionEmit).inMilliseconds >= 200) {
+        if (shouldEmitPosition(
+          position: pos,
+          lastEmitted: _lastEmittedPosition,
+          sinceLastEmit: now.difference(_lastPositionEmit),
+          foreground: _isForeground,
+        )) {
           _lastPositionEmit = now;
           _lastEmittedPosition = pos;
           state = state.copyWith(position: pos);
@@ -224,6 +294,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final updated = List<Track>.from(state.queue)..removeAt(index);
     final newIdx = index < state.currentIndex ? state.currentIndex - 1 : state.currentIndex;
     _preResolvedForTrackId = null;
+    _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: newIdx);
   }
 
@@ -268,6 +339,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       newIndex,
     );
     _preResolvedForTrackId = null;
+    _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: nextCurrent);
   }
 
@@ -279,6 +351,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
     final kept = state.queue.sublist(0, state.currentIndex + 1);
     _preResolvedForTrackId = null;
+    _nextPlanner.invalidate();
     state = state.copyWith(queue: kept);
   }
 
@@ -308,6 +381,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Future<void> seekBy(Duration delta) => seek(state.position + delta);
 
   void toggleShuffle() {
+    _nextPlanner.invalidate();
     state = state.copyWith(shuffle: !state.shuffle);
   }
 
@@ -317,6 +391,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       SenritsuRepeatMode.all => SenritsuRepeatMode.one,
       SenritsuRepeatMode.one => SenritsuRepeatMode.off,
     };
+    _nextPlanner.invalidate();
     state = state.copyWith(repeatMode: next);
   }
 
@@ -420,23 +495,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     await skipToNext();
   }
 
-  int? _computeNextIndex() {
-    if (state.queue.isEmpty) return null;
-    if (state.shuffle && state.queue.length > 1) {
-      int candidate;
-      do {
-        candidate = _rng.nextInt(state.queue.length);
-      } while (candidate == state.currentIndex);
-      return candidate;
-    }
-    if (state.currentIndex + 1 < state.queue.length) {
-      return state.currentIndex + 1;
-    }
-    if (state.repeatMode == SenritsuRepeatMode.all) {
-      return 0;
-    }
-    return null;
-  }
+  int? _computeNextIndex() => _nextPlanner.nextIndex(state);
 
   Future<void> _loadAndPlayAtIndex(
     int index, {
@@ -445,6 +504,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (index < 0 || index >= state.queue.length) return;
     final rawTrack = state.queue[index];
     _preResolvedForTrackId = null;
+    _nextPlanner.invalidate();
 
     state = state.copyWith(
       isResolving: true,
@@ -455,29 +515,20 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       clearError: true,
     );
 
-    // Kick off album palette extraction & lyrics in parallel
-    unawaited(_extractWatercolorPalette(rawTrack.artworkUrl));
-    unawaited(_loadLyrics(rawTrack));
+    _uiExtrasTrackId = null;
+    if (_isForeground) _loadUiExtras(rawTrack);
 
     try {
       final lib = _ref.read(libraryControllerProvider);
-      Track resolvedTrack = rawTrack;
-
-      // Apply user's saved manual YouTube override if present
-      final overrideVideoId = lib.videoOverrides[rawTrack.id];
-      if (overrideVideoId != null && overrideVideoId.isNotEmpty) {
-        resolvedTrack = rawTrack.copyWith(videoId: overrideVideoId);
-      }
-
-      // Bridge Spotify metadata -> YouTube studio audio
-      if (resolvedTrack.videoId == null) {
-        resolvedTrack = await _spotify.matchToYouTube(resolvedTrack, _innerTube);
-      }
+      // Manual override, known match, or a Spotify -> YouTube search.
+      final resolvedTrack = await _ref
+          .read(libraryControllerProvider.notifier)
+          .withVideoId(rawTrack);
 
       if (resolvedTrack.videoId == null) {
         state = state.copyWith(
           isResolving: false,
-          errorMessage: 'Tidak menemukan sumber audio untuk "${rawTrack.title}".',
+          errorMessage: 'No audio source found for "${rawTrack.title}".',
         );
         return;
       }
@@ -489,9 +540,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         state = state.copyWith(queue: q);
       }
 
-      // Fast-path: if already downloaded in local cache, play instantly with 0 network!
-      final playedCached = await _audioHandler.playFromCacheIfAvailable(resolvedTrack);
-      if (playedCached) {
+      final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
+
+      Future<void> finishOpen() async {
         if (seekAfterOpen != null && seekAfterOpen > Duration.zero) {
           await _audioHandler.seek(seekAfterOpen);
         }
@@ -499,18 +550,46 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         unawaited(
           _ref.read(libraryControllerProvider.notifier).recordRecent(resolvedTrack),
         );
+      }
+
+      // Fast-path: if already downloaded in local cache, play instantly with 0 network!
+      final playedCached = await _audioHandler.playFromCacheIfAvailable(
+        resolvedTrack,
+        allowLowQuality: dataSaver,
+      );
+      if (playedCached) {
+        await finishOpen();
         return;
       }
 
-      final resolvedStream = await _innerTube.resolveAudioStream(
-        resolvedTrack.videoId!,
-        pipedInstances: lib.pipedInstances,
-      );
+      ResolvedAudioStream? resolvedStream;
+      Object? resolveError;
+      try {
+        resolvedStream = await _innerTube.resolveAudioStream(
+          resolvedTrack.videoId!,
+          pipedInstances: lib.pipedInstances,
+          lowQuality: dataSaver,
+        );
+      } catch (e) {
+        resolveError = e;
+      }
 
       if (resolvedStream == null) {
+        // Usually no network: a saver-quality local file beats no playback.
+        if (!dataSaver &&
+            await _audioHandler.playFromCacheIfAvailable(
+              resolvedTrack,
+              allowLowQuality: true,
+            )) {
+          await finishOpen();
+          return;
+        }
         state = state.copyWith(
           isResolving: false,
-          errorMessage: 'Gagal resolve stream audio. Coba cek koneksi atau Piped instance di Settings.',
+          errorMessage: resolveError != null
+              ? 'Playback error: $resolveError'
+              : 'No audio-only stream for this track. Check your connection, '
+                  'or turn on Video Fallback in Settings.',
         );
         return;
       }
@@ -519,15 +598,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         resolvedTrack,
         resolvedStream.url,
         httpHeaders: resolvedStream.headers,
+        lowQuality: resolvedStream.lowQuality,
       );
-      if (seekAfterOpen != null && seekAfterOpen > Duration.zero) {
-        await _audioHandler.seek(seekAfterOpen);
-      }
-      state = state.copyWith(isResolving: false);
-
-      unawaited(
-        _ref.read(libraryControllerProvider.notifier).recordRecent(resolvedTrack),
-      );
+      await finishOpen();
     } catch (e) {
       state = state.copyWith(
         isResolving: false,
@@ -553,26 +626,24 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> _preResolveUpcoming() async {
     final nextIdx = _computeNextIndex();
+    final queued = nextIdx == null ? null : state.queue[nextIdx];
     final lib = _ref.read(libraryControllerProvider);
-    if (nextIdx != null) {
-      var nextTrack = state.queue[nextIdx];
-      final overrideId = lib.videoOverrides[nextTrack.id];
-      if (overrideId != null) {
-        nextTrack = nextTrack.copyWith(videoId: overrideId);
-      } else if (nextTrack.videoId == null) {
-        nextTrack = await _spotify.matchToYouTube(nextTrack, _innerTube);
-        if (nextTrack.videoId != null && nextIdx < state.queue.length) {
-          final q = List<Track>.from(state.queue);
-          q[nextIdx] = nextTrack;
-          if (mounted) state = state.copyWith(queue: q);
-        }
+    final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
+    if (nextIdx != null && queued != null) {
+      final nextTrack = await _ref
+          .read(libraryControllerProvider.notifier)
+          .withVideoId(queued);
+      final vid = nextTrack.videoId;
+      if (vid == null) return;
+      if (queued.videoId == null &&
+          mounted &&
+          nextIdx < state.queue.length &&
+          state.queue[nextIdx].id == queued.id) {
+        final q = List<Track>.from(state.queue);
+        q[nextIdx] = nextTrack;
+        state = state.copyWith(queue: q);
       }
-      if (nextTrack.videoId != null) {
-        await _innerTube.preResolve(
-          nextTrack.videoId!,
-          pipedInstances: lib.pipedInstances,
-        );
-      }
+      await _preResolveUnlessCached(vid, lib.pipedInstances, dataSaver);
       return;
     }
 
@@ -582,11 +653,41 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (autoQueue && curVid != null) {
       final related = await _innerTube.fetchRelatedTracks(curVid, limit: 3);
       if (related.isNotEmpty && related.first.videoId != null) {
-        await _innerTube.preResolve(
+        await _preResolveUnlessCached(
           related.first.videoId!,
-          pipedInstances: lib.pipedInstances,
+          lib.pipedInstances,
+          dataSaver,
         );
       }
+    }
+  }
+
+  Future<void> _preResolveUnlessCached(
+    String videoId,
+    List<String> pipedInstances,
+    bool dataSaver,
+  ) async {
+    if (await _audioHandler.isTrackCached(videoId, allowLowQuality: dataSaver)) {
+      return;
+    }
+    await _innerTube.preResolve(
+      videoId,
+      pipedInstances: pipedInstances,
+      lowQuality: dataSaver,
+    );
+  }
+
+  void _loadUiExtras(Track track) {
+    _uiExtrasTrackId = track.id;
+    unawaited(_extractWatercolorPalette(track.artworkUrl));
+    unawaited(_loadLyrics(track));
+  }
+
+  /// Palette and lyrics are skipped while the app is not visible.
+  void _loadUiExtrasIfStale() {
+    final track = state.currentTrack;
+    if (mounted && track != null && _uiExtrasTrackId != track.id) {
+      _loadUiExtras(track);
     }
   }
 
@@ -613,7 +714,14 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Future<void> _extractWatercolorPalette(String? artworkUrl) async {
     if (artworkUrl == null || artworkUrl.isEmpty) return;
     try {
-      final provider = CachedNetworkImageProvider(artworkUrl);
+      // fromImageProvider samples at most 112 px anyway; resizing at decode
+      // keeps the full-size cover out of memory.
+      final provider = ResizeImage(
+        CachedNetworkImageProvider(artworkUrl),
+        width: 112,
+        height: 112,
+        policy: ResizeImagePolicy.fit,
+      );
       final darkScheme = await ColorScheme.fromImageProvider(
         provider: provider,
         brightness: Brightness.dark,
@@ -650,6 +758,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _sleepTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
@@ -664,7 +773,6 @@ final playerControllerProvider =
     ref,
     ref.read(audioHandlerProvider),
     ref.read(innerTubeServiceProvider),
-    ref.read(spotifyServiceProvider),
     ref.read(lyricsServiceProvider),
   );
 });

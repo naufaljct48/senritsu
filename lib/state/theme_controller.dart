@@ -1,18 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/models/theme_settings.dart';
+import '../data/services/innertube_service.dart';
+import '../data/services/network_type.dart';
 import '../data/storage/local_storage.dart';
 import 'providers.dart';
 
 class ThemeController extends StateNotifier<ThemeSettings> {
   final LocalStorage _storage;
+  final DataSaverPolicy _dataSaver;
+  final InnerTubeService _innerTube;
 
-  ThemeController(this._storage) : super(const ThemeSettings()) {
+  ThemeController(this._storage, this._dataSaver, this._innerTube)
+      : super(const ThemeSettings()) {
     _load();
   }
 
   Future<void> _load() async {
     state = await _storage.getThemeSettings();
+    _dataSaver.mode = state.dataSaverMode;
+    _innerTube.allowVideoFallback = state.allowVideoFallback;
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
@@ -61,6 +68,18 @@ class ThemeController extends StateNotifier<ThemeSettings> {
     await _storage.saveThemeSettings(state);
   }
 
+  Future<void> setDataSaverMode(DataSaverMode mode) async {
+    state = state.copyWith(dataSaverMode: mode);
+    _dataSaver.mode = mode;
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setAllowVideoFallback(bool enabled) async {
+    state = state.copyWith(allowVideoFallback: enabled);
+    _innerTube.allowVideoFallback = enabled;
+    await _storage.saveThemeSettings(state);
+  }
+
   Future<void> setMaxStreamCacheMb(int mb) async {
     state = state.copyWith(maxStreamCacheMb: mb);
     await _storage.saveThemeSettings(state);
@@ -74,5 +93,9 @@ class ThemeController extends StateNotifier<ThemeSettings> {
 
 final themeControllerProvider =
     StateNotifierProvider<ThemeController, ThemeSettings>((ref) {
-  return ThemeController(ref.read(localStorageProvider));
+  return ThemeController(
+    ref.read(localStorageProvider),
+    ref.read(dataSaverPolicyProvider),
+    ref.read(innerTubeServiceProvider),
+  );
 });

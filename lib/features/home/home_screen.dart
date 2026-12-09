@@ -93,7 +93,7 @@ class HomeScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${_greeting()} — santuy dulu sambil dengerin musik.',
+                            '${_greeting()} — kick back and listen.',
                             style: AppTheme.bodyFont(
                               fontSize: 12.5,
                               color: c.inkSecondary,
@@ -178,8 +178,8 @@ class HomeScreen extends ConsumerWidget {
                         Expanded(
                           child: Text(
                             sleepAtEndOfTrack
-                                ? 'Sleep timer: berhenti setelah lagu selesai'
-                                : 'Sleep timer aktif',
+                                ? 'Sleep Timer: stops after this track'
+                                : 'Sleep Timer on',
                             style: AppTheme.bodyFont(
                               fontSize: 12.5,
                               color: c.inkPrimary,
@@ -285,7 +285,7 @@ class HomeScreen extends ConsumerWidget {
                       ),
                       const SizedBox(width: 12),
                       Text(
-                        'Memuat rekomendasi YT Music untukmu...',
+                        'Loading YT Music picks for you...',
                         style: AppTheme.bodyFont(
                           fontSize: 13,
                           color: c.inkSecondary,
