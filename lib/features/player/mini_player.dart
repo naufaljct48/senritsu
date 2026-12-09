@@ -6,6 +6,7 @@ import 'package:reicons/reicons.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../state/player_controller.dart';
+import '../../state/romanization_controller.dart';
 import 'full_player_sheet.dart';
 
 class MiniPlayer extends ConsumerWidget {
@@ -18,6 +19,11 @@ class MiniPlayer extends ConsumerWidget {
     if (track == null) return const SizedBox.shrink();
 
     final c = context.senritsu;
+    final romanizedTitle = watchRomanizedTitle(
+      ref,
+      track.title,
+      contextHint: track.artist,
+    );
     final progress = player.duration.inMilliseconds > 0
         ? (player.position.inMilliseconds / player.duration.inMilliseconds)
             .clamp(0.0, 1.0)
@@ -86,7 +92,9 @@ class MiniPlayer extends ConsumerWidget {
                               Text(
                                 player.isResolving
                                     ? 'Preparing audio...'
-                                    : track.artist,
+                                    : (romanizedTitle != null
+                                        ? '$romanizedTitle • ${track.artist}'
+                                        : track.artist),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTheme.bodyFont(

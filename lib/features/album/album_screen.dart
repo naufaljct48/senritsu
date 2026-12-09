@@ -9,6 +9,7 @@ import '../../data/models/track.dart';
 import '../../state/download_controller.dart';
 import '../../state/player_controller.dart';
 import '../../state/providers.dart';
+import '../../state/romanization_controller.dart';
 import '../artist/artist_screen.dart';
 
 class AlbumScreen extends ConsumerStatefulWidget {
@@ -69,6 +70,11 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
   Widget build(BuildContext context) {
     final c = context.senritsu;
     final dl = ref.watch(downloadControllerProvider);
+    final romanizedAlbum = watchRomanizedTitle(
+      ref,
+      widget.albumTitle,
+      contextHint: widget.artistName,
+    );
     final art = widget.artworkUrl ??
         (_tracks.isNotEmpty ? _tracks.first.artworkUrl : null);
     final totalDuration = _tracks.fold<Duration>(
@@ -124,6 +130,19 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                                   color: c.inkPrimary,
                                 ),
                               ),
+                              if (romanizedAlbum != null) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  romanizedAlbum,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.bodyFont(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: c.inkSecondary,
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 4),
                               GestureDetector(
                                 onTap: () => Navigator.of(context).push(

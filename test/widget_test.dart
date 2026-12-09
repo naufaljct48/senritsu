@@ -5,6 +5,7 @@ import 'package:senritsu/data/models/theme_settings.dart';
 import 'package:senritsu/data/models/track.dart';
 import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
+import 'package:senritsu/data/services/romanizer_service.dart';
 import 'package:senritsu/data/services/spotify_service.dart';
 
 void main() {
@@ -116,6 +117,7 @@ void main() {
         backgroundDim: 0.42,
         autoQueueEnabled: false,
         maxStreamCacheMb: 1024,
+        showRomanized: false,
       );
       final restored = ThemeSettings.fromJson(original.toJson());
       expect(restored.themeMode, ThemeMode.light);
@@ -125,6 +127,7 @@ void main() {
       expect(restored.backgroundDim, 0.42);
       expect(restored.autoQueueEnabled, false);
       expect(restored.maxStreamCacheMb, 1024);
+      expect(restored.showRomanized, false);
     });
 
     test('UserPlaylist round-trips tracks and metadata', () {
@@ -149,6 +152,40 @@ void main() {
       expect(restored.originSource, TrackSource.spotify);
       expect(restored.tracks.length, 1);
       expect(restored.tracks.first.videoId, 'yt_xyz');
+    });
+  });
+
+  group('RomanizerService', () {
+    test('converts pure Hiragana, Katakana, and Korean Hangul offline', () {
+      expect(RomanizerService.kanaToRomaji('アイドル'), 'Aidoru');
+      expect(RomanizerService.kanaToRomaji('たぶん'), 'Tabun');
+      expect(RomanizerService.kanaToRomaji('アンコール'), 'Ankōru');
+      expect(RomanizerService.kanaToRomaji('ハルカ'), 'Haruka');
+      expect(RomanizerService.kanaToRomaji('きゃりー'), 'Kyarī');
+      expect(RomanizerService.hangulToRomanized('봄날'), 'Bomnal');
+      expect(RomanizerService.hangulToRomanized('사랑해'), 'Saranghae');
+    });
+
+    test('detects JP, KR, and CN scripts and artist hints accurately', () {
+      expect(RomanizerService.needsRomanization('Hello World'), false);
+      expect(RomanizerService.needsRomanization('夜に駆ける'), true);
+      expect(RomanizerService.detectLanguage('夜に駆ける'), 'ja');
+      expect(RomanizerService.detectLanguage('紅蓮華', contextHint: 'LiSA'), 'ja');
+      expect(RomanizerService.detectLanguage('봄날', contextHint: 'BTS'), 'ko');
+      expect(RomanizerService.detectLanguage('告白气球', contextHint: 'Jay Chou'), 'zh-CN');
+      expect(RomanizerService.detectLanguage('晴天', contextHint: '周杰倫'), 'zh-CN');
+    });
+
+    test('converts JP Kanji and CN Hanzi offline via embedded JMdict and lpinyin', () async {
+      final svc = RomanizerService();
+      await svc.ensureLoaded();
+      expect(svc.romanizeSync('怪物', contextHint: 'YOASOBI'), 'Kaibutsu');
+      expect(svc.romanizeSync('紅蓮華', contextHint: 'LiSA'), 'Gurenge');
+      expect(svc.romanizeSync('紅蓮華 - Gurenge', contextHint: 'LiSA'), isNull);
+      expect(svc.romanizeSync('夜に駆ける', contextHint: 'YOASOBI'), 'Yoru ni kakeru');
+      expect(svc.romanizeSync('今日は誰の番だ？', contextHint: 'YOASOBI'), 'Kyō wa dare no ban da?');
+      expect(svc.romanizeSync('晴天', contextHint: '周杰倫'), 'Qíng tiān');
+      expect(svc.romanizeSync('告白气球', contextHint: 'Jay Chou'), 'Gào bái qì qiú');
     });
   });
 }

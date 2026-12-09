@@ -10,6 +10,7 @@ import '../../data/models/track.dart';
 import '../../state/download_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
+import '../../state/romanization_controller.dart';
 import '../../features/album/album_screen.dart';
 import '../../features/artist/artist_screen.dart';
 
@@ -181,6 +182,11 @@ class TrackListTile extends ConsumerWidget {
     final dlState = ref.watch(downloadControllerProvider);
     final isOffline = dlState.isDownloaded(track);
     final isDownloading = dlState.isDownloading(track);
+    final romanizedTitle = watchRomanizedTitle(
+      ref,
+      track.title,
+      contextHint: track.artist,
+    );
 
     return InkWell(
       onTap: () {
@@ -227,6 +233,19 @@ class TrackListTile extends ConsumerWidget {
                       color: isPlayingThis ? c.accentPrimary : c.inkPrimary,
                     ),
                   ),
+                  if (romanizedTitle != null) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      romanizedTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.bodyFont(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: c.accentPrimary.withValues(alpha: 0.82),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -296,7 +315,7 @@ class TrackListTile extends ConsumerWidget {
 }
 
 /// Square album-art carousel card for Home algorithmic shelves.
-class AlbumCarouselCard extends StatelessWidget {
+class AlbumCarouselCard extends ConsumerWidget {
   final Track track;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
@@ -309,8 +328,13 @@ class AlbumCarouselCard extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final c = context.senritsu;
+    final romanizedTitle = watchRomanizedTitle(
+      ref,
+      track.title,
+      contextHint: track.artist,
+    );
     return BounceTap(
       pressedScale: 0.94,
       onTap: onTap,
@@ -350,7 +374,9 @@ class AlbumCarouselCard extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              track.artist,
+              romanizedTitle != null
+                  ? '$romanizedTitle • ${track.artist}'
+                  : track.artist,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppTheme.bodyFont(

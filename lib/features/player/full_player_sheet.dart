@@ -14,6 +14,7 @@ import '../../state/download_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../../state/providers.dart';
+import '../../state/romanization_controller.dart';
 import '../../state/theme_controller.dart';
 import '../artist/artist_screen.dart';
 import 'fluid_background.dart';
@@ -64,7 +65,11 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
     });
   }
 
-  List<String> _getLiveLyricPeek(LyricsResult lyrics, Duration pos) {
+  List<String> _getLiveLyricPeek(
+    LyricsResult lyrics,
+    Duration pos, {
+    required bool showRomanized,
+  }) {
     if (!lyrics.hasSynced) return const [];
     int idx = -1;
     for (int i = 0; i < lyrics.synced.length; i++) {
@@ -75,12 +80,28 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
       }
     }
     if (idx < 0) {
-      return lyrics.synced
+      final firstNonEmpty = lyrics.synced
+          .where((e) => e.text.trim().isNotEmpty)
           .take(2)
-          .map((e) => e.text)
-          .where((s) => s.isNotEmpty)
           .toList();
+      if (firstNonEmpty.isEmpty) return const [];
+      final first = firstNonEmpty.first;
+      if (showRomanized &&
+          first.romanized != null &&
+          first.romanized!.isNotEmpty) {
+        return [first.text.trim(), first.romanized!.trim()];
+      }
+      return firstNonEmpty.map((e) => e.text.trim()).toList();
     }
+
+    final active = lyrics.synced[idx];
+    if (active.text.trim().isNotEmpty &&
+        showRomanized &&
+        active.romanized != null &&
+        active.romanized!.isNotEmpty) {
+      return [active.text.trim(), active.romanized!.trim()];
+    }
+
     final out = <String>[];
     for (int j = idx; j < lyrics.synced.length && out.length < 2; j++) {
       if (lyrics.synced[j].text.trim().isNotEmpty) {
@@ -117,8 +138,17 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
     final secondaryInk =
         isImmersive ? const Color(0xFFBDB6AA) : c.inkSecondary;
     final mutedInk = isImmersive ? const Color(0xFF8B867E) : c.inkMuted;
+    final romanizedTitle = watchRomanizedTitle(
+      ref,
+      track.title,
+      contextHint: track.artist,
+    );
     final lyricPeek = isImmersive
-        ? _getLiveLyricPeek(player.lyrics, player.position)
+        ? _getLiveLyricPeek(
+            player.lyrics,
+            player.position,
+            showRomanized: themeSettings.showRomanized,
+          )
         : const <String>[];
 
     return Scaffold(
@@ -178,20 +208,27 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
               SafeArea(
                 child: Column(
                   children: [
-                    // Top bar
+                    // Top bar (true-centered NOW PLAYING even with Heart + More in immersive mode)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                      child: Row(
-                        children: [
-                          IconButton(
-                            icon: Icon(
-                              ReiconIcons.chevronDown,
-                              color: primaryInk,
+                      child: SizedBox(
+                        height: 48,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: IconButton(
+                                icon: Icon(
+                                  ReiconIcons.chevronDown,
+                                  color: primaryInk,
+                                ),
+                                onPressed: () =>
+                                    Navigator.of(context).maybePop(),
+                              ),
                             ),
-                            onPressed: () => Navigator.of(context).maybePop(),
-                          ),
-                          Expanded(
-                            child: Column(
+                            Column(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
                                   'NOW PLAYING',
@@ -204,34 +241,43 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                 SourceBadge(source: track.source),
                               ],
                             ),
-                          ),
-                          if (isImmersive)
-                            IconButton(
-                              icon: Icon(
-                                isLiked
-                                    ? ReiconFilledIcons.heart
-                                    : ReiconIcons.heart,
-                                color: isLiked
-                                    ? c.accentSecondary
-                                    : primaryInk,
-                                size: 22,
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (isImmersive)
+                                    IconButton(
+                                      icon: Icon(
+                                        isLiked
+                                            ? ReiconFilledIcons.heart
+                                            : ReiconIcons.heart,
+                                        color: isLiked
+                                            ? c.accentSecondary
+                                            : primaryInk,
+                                        size: 22,
+                                      ),
+                                      onPressed: () {
+                                        HapticFeedback.lightImpact();
+                                        ref
+                                            .read(libraryControllerProvider
+                                                .notifier)
+                                            .toggleLike(track);
+                                      },
+                                    ),
+                                  IconButton(
+                                    icon: Icon(
+                                      ReiconIcons.moreH,
+                                      color: primaryInk,
+                                    ),
+                                    onPressed: () => showTrackOptionsSheet(
+                                        context, ref, track),
+                                  ),
+                                ],
                               ),
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                ref
-                                    .read(libraryControllerProvider.notifier)
-                                    .toggleLike(track);
-                              },
                             ),
-                          IconButton(
-                            icon: Icon(
-                              ReiconIcons.moreH,
-                              color: primaryInk,
-                            ),
-                            onPressed: () =>
-                                showTrackOptionsSheet(context, ref, track),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
 
@@ -247,6 +293,12 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                 lyrics: player.lyrics,
                                 isLoading: player.isLoadingLyrics,
                                 position: player.position,
+                                showRomanized: themeSettings.showRomanized,
+                                onToggleRomanized: () => ref
+                                    .read(themeControllerProvider.notifier)
+                                    .setShowRomanized(
+                                      !themeSettings.showRomanized,
+                                    ),
                                 onSeek: (pos) => ref
                                     .read(playerControllerProvider.notifier)
                                     .seek(pos),
@@ -302,6 +354,21 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                     color: primaryInk,
                                   ),
                                 ),
+                                if (romanizedTitle != null) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    romanizedTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: AppTheme.bodyFont(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: c.accentPrimary
+                                          .withValues(alpha: 0.90),
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 4),
                                 GestureDetector(
                                   onTap: () => Navigator.of(context).push(
@@ -345,6 +412,20 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                           color: primaryInk,
                                         ),
                                       ),
+                                      if (romanizedTitle != null) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          romanizedTitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTheme.bodyFont(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: c.accentPrimary
+                                                .withValues(alpha: 0.88),
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(height: 3),
                                       GestureDetector(
                                         onTap: () => Navigator.of(context).push(

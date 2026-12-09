@@ -60,6 +60,11 @@ class ThemeController extends StateNotifier<ThemeSettings> {
     state = state.copyWith(maxStreamCacheMb: mb);
     await _storage.saveThemeSettings(state);
   }
+
+  Future<void> setShowRomanized(bool enabled) async {
+    state = state.copyWith(showRomanized: enabled);
+    await _storage.saveThemeSettings(state);
+  }
 }
 
 final themeControllerProvider =

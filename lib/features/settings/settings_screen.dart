@@ -293,6 +293,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ref.read(themeControllerProvider.notifier).setAutoQueue(v),
                 ),
                 Divider(height: 1, color: c.cardBorder),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(ReiconIcons.text, color: c.accentSecondary),
+                  title: const Text('Romanize Titles & Lyrics'),
+                  subtitle: const Text(
+                    'Tampilkan Romaji (JP), Hangul (KR), & Pinyin (CN) otomatis',
+                  ),
+                  value: theme.showRomanized,
+                  onChanged: (v) => ref
+                      .read(themeControllerProvider.notifier)
+                      .setShowRomanized(v),
+                ),
+                Divider(height: 1, color: c.cardBorder),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(ReiconIcons.hardDrive, color: c.accentSecondary),

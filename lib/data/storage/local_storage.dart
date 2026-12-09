@@ -13,6 +13,7 @@ class LocalStorage {
   static const _keyPlaylists = 'user_playlists';
   static const _keyVideoOverrides = 'track_video_overrides';
   static const _keyThemeSettings = 'theme_settings';
+  static const _keyRomanizedCache = 'romanized_cache_v1';
 
   Future<String?> getSpotifySpDc() async {
     final prefs = await SharedPreferences.getInstance();
@@ -122,5 +123,28 @@ class LocalStorage {
   Future<void> saveThemeSettings(ThemeSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyThemeSettings, jsonEncode(settings.toJson()));
+  }
+
+  Future<Map<String, String>> getRomanizedCache() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyRomanizedCache);
+    if (raw == null) return {};
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return decoded.map((k, v) => MapEntry(k, v.toString()));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> saveRomanizedCache(Map<String, String> cache) async {
+    final prefs = await SharedPreferences.getInstance();
+    // Cap persisted cache to 1200 most recent entries to keep SharedPreferences snappy
+    Map<String, String> toSave = cache;
+    if (cache.length > 1200) {
+      final entries = cache.entries.toList();
+      toSave = Map.fromEntries(entries.sublist(entries.length - 1200));
+    }
+    await prefs.setString(_keyRomanizedCache, jsonEncode(toSave));
   }
 }

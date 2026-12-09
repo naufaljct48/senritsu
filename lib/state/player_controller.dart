@@ -526,6 +526,19 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final result = await _lyrics.fetchLyrics(track);
     if (!mounted || state.currentTrack?.id != track.id) return;
     state = state.copyWith(lyrics: result, isLoadingLyrics: false);
+
+    // Enrich Japanese/Korean/Chinese lyrics with 1-to-1 Romanization asynchronously
+    if (!result.isEmpty) {
+      final romanizer = _ref.read(romanizerServiceProvider);
+      final enriched = await romanizer.romanizeLyrics(
+        result,
+        contextHint: '${track.title} ${track.artist}',
+      );
+      if (!mounted || state.currentTrack?.id != track.id) return;
+      if (enriched.hasAnyRomanized) {
+        state = state.copyWith(lyrics: enriched);
+      }
+    }
   }
 
   /// Extracts a calm, watercolor-softened Ghibli/Lo-fi palette from album art.

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/lyrics_service.dart';
+import '../data/services/romanizer_service.dart';
 import '../data/services/spotify_service.dart';
 import '../data/storage/local_storage.dart';
 
@@ -23,4 +24,8 @@ final spotifyServiceProvider = Provider<SpotifyService>(
 
 final lyricsServiceProvider = Provider<LyricsService>(
   (ref) => LyricsService(),
+);
+
+final romanizerServiceProvider = Provider<RomanizerService>(
+  (ref) => RomanizerService(),
 );

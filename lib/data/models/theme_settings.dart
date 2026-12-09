@@ -91,6 +91,7 @@ class ThemeSettings {
   final double backgroundDim;
   final bool autoQueueEnabled;
   final int maxStreamCacheMb;
+  final bool showRomanized;
 
   const ThemeSettings({
     this.themeMode = ThemeMode.dark,
@@ -100,6 +101,7 @@ class ThemeSettings {
     this.backgroundDim = 0.35,
     this.autoQueueEnabled = true,
     this.maxStreamCacheMb = 500,
+    this.showRomanized = true,
   });
 
   ThemeSettings copyWith({
@@ -111,6 +113,7 @@ class ThemeSettings {
     double? backgroundDim,
     bool? autoQueueEnabled,
     int? maxStreamCacheMb,
+    bool? showRomanized,
   }) {
     return ThemeSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -121,6 +124,7 @@ class ThemeSettings {
       backgroundDim: backgroundDim ?? this.backgroundDim,
       autoQueueEnabled: autoQueueEnabled ?? this.autoQueueEnabled,
       maxStreamCacheMb: maxStreamCacheMb ?? this.maxStreamCacheMb,
+      showRomanized: showRomanized ?? this.showRomanized,
     );
   }
 
@@ -132,6 +136,7 @@ class ThemeSettings {
         'backgroundDim': backgroundDim,
         'autoQueueEnabled': autoQueueEnabled,
         'maxStreamCacheMb': maxStreamCacheMb,
+        'showRomanized': showRomanized,
       };
 
   factory ThemeSettings.fromJson(Map<String, dynamic> json) => ThemeSettings(
@@ -148,5 +153,6 @@ class ThemeSettings {
         backgroundDim: ((json['backgroundDim'] as num?) ?? 0.35).toDouble(),
         autoQueueEnabled: (json['autoQueueEnabled'] as bool?) ?? true,
         maxStreamCacheMb: (json['maxStreamCacheMb'] as int?) ?? 500,
+        showRomanized: (json['showRomanized'] as bool?) ?? true,
       );
 }
