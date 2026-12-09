@@ -1,0 +1,221 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/constants/app_constants.dart';
+import '../data/models/playlist.dart';
+import '../data/models/track.dart';
+import '../data/services/spotify_service.dart';
+import '../data/storage/local_storage.dart';
+import 'providers.dart';
+
+class LibraryState {
+  final List<Track> likedTracks;
+  final List<Track> recentTracks;
+  final List<UserPlaylist> playlists;
+  final Map<String, String> videoOverrides;
+  final String? spotifySpDc;
+  final bool spotifyConnected;
+  final List<String> pipedInstances;
+  final bool isSyncingSpotify;
+
+  const LibraryState({
+    this.likedTracks = const [],
+    this.recentTracks = const [],
+    this.playlists = const [],
+    this.videoOverrides = const {},
+    this.spotifySpDc,
+    this.spotifyConnected = false,
+    this.pipedInstances = AppConstants.defaultPipedInstances,
+    this.isSyncingSpotify = false,
+  });
+
+  bool isLiked(String trackId) => likedTracks.any((t) => t.id == trackId);
+
+  LibraryState copyWith({
+    List<Track>? likedTracks,
+    List<Track>? recentTracks,
+    List<UserPlaylist>? playlists,
+    Map<String, String>? videoOverrides,
+    String? spotifySpDc,
+    bool clearSpotifySpDc = false,
+    bool? spotifyConnected,
+    List<String>? pipedInstances,
+    bool? isSyncingSpotify,
+  }) {
+    return LibraryState(
+      likedTracks: likedTracks ?? this.likedTracks,
+      recentTracks: recentTracks ?? this.recentTracks,
+      playlists: playlists ?? this.playlists,
+      videoOverrides: videoOverrides ?? this.videoOverrides,
+      spotifySpDc:
+          clearSpotifySpDc ? null : (spotifySpDc ?? this.spotifySpDc),
+      spotifyConnected: spotifyConnected ?? this.spotifyConnected,
+      pipedInstances: pipedInstances ?? this.pipedInstances,
+      isSyncingSpotify: isSyncingSpotify ?? this.isSyncingSpotify,
+    );
+  }
+}
+
+class LibraryController extends StateNotifier<LibraryState> {
+  final LocalStorage _storage;
+  final SpotifyService _spotify;
+
+  LibraryController(this._storage, this._spotify)
+      : super(const LibraryState()) {
+    _hydrate();
+  }
+
+  Future<void> _hydrate() async {
+    final liked = await _storage.getLikedTracks();
+    final recent = await _storage.getRecentTracks();
+    final playlists = await _storage.getPlaylists();
+    final overrides = await _storage.getVideoOverrides();
+    final spDc = await _storage.getSpotifySpDc();
+    final piped = await _storage.getPipedInstances();
+
+    state = state.copyWith(
+      likedTracks: liked,
+      recentTracks: recent,
+      playlists: playlists,
+      videoOverrides: overrides,
+      spotifySpDc: spDc,
+      spotifyConnected: spDc != null && spDc.isNotEmpty,
+      pipedInstances: piped,
+    );
+
+    if (spDc != null && spDc.isNotEmpty) {
+      final token = await _spotify.refreshWebToken(spDc);
+      state = state.copyWith(spotifyConnected: token != null);
+    }
+  }
+
+  Future<void> toggleLike(Track track) async {
+    final exists = state.likedTracks.any((t) => t.id == track.id);
+    final updated = exists
+        ? state.likedTracks.where((t) => t.id != track.id).toList()
+        : [track, ...state.likedTracks];
+    state = state.copyWith(likedTracks: updated);
+    await _storage.saveLikedTracks(updated);
+  }
+
+  Future<void> recordRecent(Track track) async {
+    final filtered = state.recentTracks.where((t) => t.id != track.id).toList();
+    final updated = [track, ...filtered].take(30).toList();
+    state = state.copyWith(recentTracks: updated);
+    await _storage.saveRecentTracks(updated);
+  }
+
+  Future<UserPlaylist> createPlaylist(String name) async {
+    final playlist = UserPlaylist(
+      id: 'local:${DateTime.now().millisecondsSinceEpoch}',
+      name: name.trim(),
+    );
+    final updated = [playlist, ...state.playlists];
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+    return playlist;
+  }
+
+  Future<void> deletePlaylist(String playlistId) async {
+    final updated = state.playlists.where((p) => p.id != playlistId).toList();
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
+  Future<void> addTrackToPlaylist(String playlistId, Track track) async {
+    final updated = state.playlists.map((p) {
+      if (p.id != playlistId) return p;
+      if (p.tracks.any((t) => t.id == track.id)) return p;
+      return p.copyWith(
+        tracks: [...p.tracks, track],
+        coverUrl: p.coverUrl ?? track.artworkUrl,
+      );
+    }).toList();
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
+  Future<void> removeTrackFromPlaylist(String playlistId, String trackId) async {
+    final updated = state.playlists.map((p) {
+      if (p.id != playlistId) return p;
+      return p.copyWith(
+        tracks: p.tracks.where((t) => t.id != trackId).toList(),
+      );
+    }).toList();
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
+  Future<void> saveImportedPlaylist(UserPlaylist playlist) async {
+    final existsIdx = state.playlists.indexWhere((p) => p.id == playlist.id);
+    final updated = List<UserPlaylist>.from(state.playlists);
+    if (existsIdx >= 0) {
+      updated[existsIdx] = playlist;
+    } else {
+      updated.insert(0, playlist);
+    }
+    state = state.copyWith(playlists: updated);
+    await _storage.savePlaylists(updated);
+  }
+
+  Future<UserPlaylist?> importSpotifyPlaylistByUrl(String url) async {
+    final parsed = SpotifyService.parseSpotifyUrl(url);
+    if (parsed == null || parsed.type != 'playlist') return null;
+    final imported = await _spotify.fetchPublicPlaylist(
+      parsed.id,
+      spDc: state.spotifySpDc,
+    );
+    if (imported != null) {
+      await saveImportedPlaylist(imported);
+    }
+    return imported;
+  }
+
+  Future<bool> saveSpotifySpDc(String? cookie) async {
+    if (cookie == null || cookie.trim().isEmpty) {
+      await _storage.setSpotifySpDc(null);
+      state = state.copyWith(clearSpotifySpDc: true, spotifyConnected: false);
+      return false;
+    }
+    final cleaned = cookie.trim();
+    await _storage.setSpotifySpDc(cleaned);
+    final token = await _spotify.refreshWebToken(cleaned);
+    final ok = token != null;
+    state = state.copyWith(spotifySpDc: cleaned, spotifyConnected: ok);
+    return ok;
+  }
+
+  Future<int> syncSpotifyAccountPlaylists() async {
+    final spDc = state.spotifySpDc;
+    if (spDc == null || spDc.isEmpty) return 0;
+    state = state.copyWith(isSyncingSpotify: true);
+    try {
+      final fetched = await _spotify.fetchUserPlaylists(spDc: spDc);
+      for (final pl in fetched) {
+        await saveImportedPlaylist(pl);
+      }
+      return fetched.length;
+    } finally {
+      state = state.copyWith(isSyncingSpotify: false);
+    }
+  }
+
+  Future<void> saveVideoOverride(String trackId, String videoId) async {
+    final updated = Map<String, String>.from(state.videoOverrides)
+      ..[trackId] = videoId;
+    state = state.copyWith(videoOverrides: updated);
+    await _storage.saveVideoOverride(trackId, videoId);
+  }
+
+  Future<void> setPipedInstances(List<String> urls) async {
+    final cleaned = urls.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    state = state.copyWith(pipedInstances: cleaned);
+    await _storage.setPipedInstances(cleaned);
+  }
+}
+
+final libraryControllerProvider =
+    StateNotifierProvider<LibraryController, LibraryState>((ref) {
+  return LibraryController(
+    ref.read(localStorageProvider),
+    ref.read(spotifyServiceProvider),
+  );
+});

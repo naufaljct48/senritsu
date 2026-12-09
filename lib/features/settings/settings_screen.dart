@@ -1,0 +1,634 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:reicons/reicons.dart';
+import '../../core/constants/app_constants.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/glass_card.dart';
+import '../../data/models/theme_settings.dart';
+import '../../state/download_controller.dart';
+import '../../state/library_controller.dart';
+import '../../state/player_controller.dart';
+import '../../state/providers.dart';
+import '../../state/theme_controller.dart';
+
+class SettingsScreen extends ConsumerStatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+  final ImagePicker _picker = ImagePicker();
+  int _cacheBytes = 0;
+  int _cacheTracks = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshCacheStats();
+  }
+
+  Future<void> _refreshCacheStats() async {
+    final (bytes, count) = await ref.read(audioHandlerProvider).getCacheStats();
+    if (mounted) {
+      setState(() {
+        _cacheBytes = bytes;
+        _cacheTracks = count;
+      });
+    }
+  }
+
+  Future<void> _pickCustomPhoto() async {
+    try {
+      final file = await _picker.pickImage(source: ImageSource.gallery);
+      if (file != null) {
+        await ref
+            .read(themeControllerProvider.notifier)
+            .setCustomPhoto(file.path);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal memilih foto: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    final theme = ref.watch(themeControllerProvider);
+    final lib = ref.watch(libraryControllerProvider);
+    ref.listen<String?>(
+      playerControllerProvider.select((s) => s.currentTrack?.id),
+      (_, _) {
+        Future.delayed(const Duration(seconds: 4), _refreshCacheStats);
+      },
+    );
+    final cacheMb = (_cacheBytes / (1024 * 1024)).toStringAsFixed(1);
+
+    return SafeArea(
+      bottom: false,
+      child: ListView(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          20,
+          20,
+          ref.watch(playerControllerProvider.select((s) => s.currentTrack != null))
+              ? 170
+              : 105,
+        ),
+        children: [
+          Text(
+            'Settings',
+            style: AppTheme.displayFont(fontSize: 28, color: c.inkPrimary),
+          ),
+          const SizedBox(height: 18),
+
+          // 1. Theme Atmosphere
+          Text(
+            'Theme Atmosphere',
+            style: AppTheme.displayFont(fontSize: 17, color: c.inkPrimary),
+          ),
+          const SizedBox(height: 10),
+          GlassCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _ModeTile(
+                        label: 'Komorebi',
+                        sub: 'Light',
+                        icon: ReiconIcons.sun,
+                        selected: theme.themeMode == ThemeMode.light,
+                        onTap: () => _setThemeMode(ThemeMode.light),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ModeTile(
+                        label: 'Yoru Lo-fi',
+                        sub: 'Dark',
+                        icon: ReiconIcons.moon,
+                        selected: theme.themeMode == ThemeMode.dark,
+                        onTap: () => _setThemeMode(ThemeMode.dark),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _ModeTile(
+                        label: 'System',
+                        sub: 'Auto',
+                        icon: ReiconIcons.phone,
+                        selected: theme.themeMode == ThemeMode.system,
+                        onTap: () => _setThemeMode(ThemeMode.system),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Backdrop Style',
+                  style: AppTheme.bodyFont(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: c.inkSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: BackgroundStyle.values.map((style) {
+                    final selected = theme.backgroundStyle == style;
+                    return GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        if (style == BackgroundStyle.customPhoto &&
+                            theme.customPhotoPath == null) {
+                          _pickCustomPhoto();
+                        } else {
+                          ref
+                              .read(themeControllerProvider.notifier)
+                              .setBackgroundStyle(style);
+                        }
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? c.accentPrimary.withValues(alpha: 0.22)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: selected ? c.accentPrimary : c.cardBorder,
+                          ),
+                        ),
+                        child: Text(
+                          '${style.japaneseTag}  ${style.label}',
+                          style: AppTheme.displayFont(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: selected ? c.accentPrimary : c.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _pickCustomPhoto,
+                      icon: const Icon(ReiconIcons.image, size: 15),
+                      label: Text(
+                        theme.customPhotoPath != null
+                            ? 'Ganti Foto Galeri'
+                            : 'Pilih Foto Galeri',
+                      ),
+                    ),
+                    if (theme.customPhotoPath != null) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: () => ref
+                            .read(themeControllerProvider.notifier)
+                            .clearCustomPhoto(),
+                        child: const Text('Reset'),
+                      ),
+                    ],
+                  ],
+                ),
+                if (theme.backgroundStyle == BackgroundStyle.customPhoto &&
+                    theme.customPhotoPath != null) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 44,
+                        child: Text('Blur',
+                            style: AppTheme.monoFont(color: c.inkSecondary)),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: theme.backgroundBlur,
+                          min: 0,
+                          max: 35,
+                          onChanged: (v) => ref
+                              .read(themeControllerProvider.notifier)
+                              .setBlur(v),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 44,
+                        child: Text('Dim',
+                            style: AppTheme.monoFont(color: c.inkSecondary)),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: theme.backgroundDim,
+                          min: 0.10,
+                          max: 0.80,
+                          onChanged: (v) => ref
+                              .read(themeControllerProvider.notifier)
+                              .setDim(v),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 22),
+
+          // 2. Music Sources & Local Cache
+          Text(
+            'Music Sources & Cache',
+            style: AppTheme.displayFont(fontSize: 17, color: c.inkPrimary),
+          ),
+          const SizedBox(height: 10),
+          GlassCard(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Column(
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
+                  title: const Text('Spotify Connection (sp_dc)'),
+                  subtitle: Text(
+                    lib.spotifyConnected
+                        ? 'Connected — search & personal playlists aktif'
+                        : 'Opsional — paste cookie sp_dc dari open.spotify.com',
+                  ),
+                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
+                  onTap: () => _showSpotifyCookieDialog(context),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(ReiconIcons.radio, color: c.accentPrimary),
+                  title: const Text('YT Music Auto-Queue (Radio)'),
+                  subtitle: const Text(
+                    'Otomatis lanjut ke lagu se-vibe saat antrian habis',
+                  ),
+                  value: theme.autoQueueEnabled,
+                  onChanged: (v) =>
+                      ref.read(themeControllerProvider.notifier).setAutoQueue(v),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.hardDrive, color: c.accentSecondary),
+                  title: const Text('Stream Cache (Auto-LRU)'),
+                  subtitle: Text(
+                    '$_cacheTracks lagu ($cacheMb MB / ${theme.maxStreamCacheMb >= 1024 ? "${(theme.maxStreamCacheMb / 1024).toStringAsFixed(0)} GB" : "${theme.maxStreamCacheMb} MB"}) • Tidak menghapus Offline Downloads',
+                  ),
+                  trailing: TextButton(
+                    onPressed: () async {
+                      await ref.read(audioHandlerProvider).clearCache();
+                      await _refreshCacheStats();
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Stream cache dibersihkan! (Offline Downloads tetap aman)',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    child: const Text('Clear'),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    children: [
+                      for (final mb in [250, 500, 1024, 2048]) ...[
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ref
+                                  .read(themeControllerProvider.notifier)
+                                  .setMaxStreamCacheMb(mb);
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              margin: const EdgeInsets.symmetric(horizontal: 3),
+                              padding: const EdgeInsets.symmetric(vertical: 7),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: theme.maxStreamCacheMb == mb
+                                    ? c.accentPrimary.withValues(alpha: 0.22)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: theme.maxStreamCacheMb == mb
+                                      ? c.accentPrimary
+                                      : c.cardBorder,
+                                ),
+                              ),
+                              child: Text(
+                                mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB',
+                                style: AppTheme.monoFont(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: theme.maxStreamCacheMb == mb
+                                      ? c.accentPrimary
+                                      : c.inkSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                Builder(
+                  builder: (_) {
+                    final dl = ref.watch(downloadControllerProvider);
+                    final dlMb = (dl.totalBytes / (1024 * 1024)).toStringAsFixed(1);
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(ReiconIcons.download, color: c.accentPrimary),
+                      title: const Text('Offline Downloads (Permanen)'),
+                      subtitle: Text(
+                        '${dl.downloadedKeys.length} lagu tersimpan ($dlMb MB) • Anti auto-clear',
+                      ),
+                      trailing: dl.downloadedKeys.isEmpty
+                          ? null
+                          : TextButton(
+                              onPressed: () => _confirmClearDownloads(context),
+                              child: const Text('Clear'),
+                            ),
+                    );
+                  },
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.server, color: c.accentSky),
+                  title: const Text('Piped Fallback Instances'),
+                  subtitle: Text('${lib.pipedInstances.length} instances aktif'),
+                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
+                  onTap: () => _showPipedInstancesDialog(context),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.sparkles, color: c.accentPrimary),
+                  title: const Text('Anonymous PoToken (Anti-403)'),
+                  subtitle: Text(
+                    ref.read(innerTubeServiceProvider).hasActivePoToken
+                        ? 'Active ✓ (Incognito WebView, tanpa login Google)'
+                        : 'Otomatis dibuat saat play (0% risiko akun Google)',
+                  ),
+                  trailing: TextButton(
+                    onPressed: () {
+                      ref.read(innerTubeServiceProvider).invalidatePoToken();
+                      setState(() {});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('PoToken di-reset — akan dibuat baru saat play berikutnya.'),
+                        ),
+                      );
+                    },
+                    child: const Text('Reset'),
+                  ),
+                ),
+                Divider(height: 1, color: c.cardBorder),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(ReiconIcons.headphones, color: c.inkSecondary),
+                  title: const Text('Audio Engine'),
+                  subtitle: const Text(
+                    'media_kit (libmpv) • Local Cache Proxy + iOS Background',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _setThemeMode(ThemeMode mode) {
+    HapticFeedback.selectionClick();
+    ref.read(themeControllerProvider.notifier).setThemeMode(mode);
+  }
+
+  Future<void> _showSpotifyCookieDialog(BuildContext context) async {
+    final current = ref.read(libraryControllerProvider).spotifySpDc ?? '';
+    final ctrl = TextEditingController(text: current);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Spotify sp_dc Cookie'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Ambil value cookie "sp_dc" dari open.spotify.com (DevTools → Application → Cookies) untuk search Spotify & sync playlist pribadi.',
+              style: TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                hintText: 'AQ...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await ref
+                  .read(libraryControllerProvider.notifier)
+                  .saveSpotifySpDc(null);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Disconnect'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await ref
+                  .read(libraryControllerProvider.notifier)
+                  .saveSpotifySpDc(ctrl.text);
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ok
+                          ? 'Spotify connected! Search & playlist sync siap.'
+                          : 'Cookie tersimpan tapi gagal verifikasi — cek sp_dc-nya ya.',
+                    ),
+                  ),
+                );
+              }
+            },
+            child: const Text('Save & Verify'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmClearDownloads(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Semua Offline Downloads?'),
+        content: const Text(
+          'Semua lagu & playlist yang tersimpan permanen untuk mode offline akan dihapus dari penyimpanan HP.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await ref
+                  .read(downloadControllerProvider.notifier)
+                  .clearAllDownloads();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Semua Offline Downloads berhasil dihapus.'),
+                  ),
+                );
+              }
+            },
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showPipedInstancesDialog(BuildContext context) async {
+    final current = ref.read(libraryControllerProvider).pipedInstances;
+    final ctrl = TextEditingController(text: current.join('\n'));
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Piped Fallback Instances'),
+        content: TextField(
+          controller: ctrl,
+          maxLines: 5,
+          decoration: const InputDecoration(
+            hintText: 'Satu URL per baris',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              ctrl.text = AppConstants.defaultPipedInstances.join('\n');
+            },
+            child: const Text('Reset Defaults'),
+          ),
+          FilledButton(
+            onPressed: () {
+              ref
+                  .read(libraryControllerProvider.notifier)
+                  .setPipedInstances(ctrl.text.split('\n'));
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeTile extends StatelessWidget {
+  final String label;
+  final String sub;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModeTile({
+    required this.label,
+    required this.sub,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? c.accentPrimary.withValues(alpha: 0.2)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? c.accentPrimary : c.cardBorder,
+          ),
+        ),
+        child: Column(
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: selected ? c.accentPrimary : c.inkSecondary,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTheme.bodyFont(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: selected ? c.accentPrimary : c.inkPrimary,
+              ),
+            ),
+            Text(
+              sub,
+              style: AppTheme.monoFont(fontSize: 10, color: c.inkMuted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,526 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:reicons/reicons.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/widgets/glass_card.dart';
+import '../../data/models/playlist.dart';
+import '../../data/models/track.dart';
+import '../../state/download_controller.dart';
+import '../../state/library_controller.dart';
+import '../../state/player_controller.dart';
+
+class LibraryScreen extends ConsumerWidget {
+  const LibraryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.senritsu;
+    final lib = ref.watch(libraryControllerProvider);
+
+    return SafeArea(
+      bottom: false,
+      child: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  Text(
+                    'Library',
+                    style: AppTheme.displayFont(fontSize: 28, color: c.inkPrimary),
+                  ),
+                  const Spacer(),
+                  GlassCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    borderRadius: 14,
+                    onTap: () => _showImportSpotifyDialog(context, ref),
+                    child: Row(
+                      children: [
+                        Icon(ReiconIcons.link, size: 15, color: c.spotifyGreen),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Import',
+                          style: AppTheme.bodyFont(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: c.inkPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GlassCard(
+                    padding: const EdgeInsets.all(9),
+                    borderRadius: 14,
+                    onTap: () => _showCreatePlaylistDialog(context, ref),
+                    child: Icon(ReiconIcons.plus, size: 18, color: c.accentPrimary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          if (lib.spotifyConnected)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              sliver: SliverToBoxAdapter(
+                child: GlassCard(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  onTap: lib.isSyncingSpotify
+                      ? null
+                      : () async {
+                          final count = await ref
+                              .read(libraryControllerProvider.notifier)
+                              .syncSpotifyAccountPlaylists();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('Sinkron $count playlist Spotify selesai!'),
+                              ),
+                            );
+                          }
+                        },
+                  child: Row(
+                    children: [
+                      Icon(ReiconIcons.refresh, size: 16, color: c.spotifyGreen),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          lib.isSyncingSpotify
+                              ? 'Menyinkronkan playlist Spotify...'
+                              : 'Sync Playlist dari Akun Spotify (sp_dc)',
+                          style: AppTheme.bodyFont(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: c.inkPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            sliver: SliverToBoxAdapter(
+              child: GlassCard(
+                padding: const EdgeInsets.all(14),
+                borderRadius: 18,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => _TrackCollectionScreen(
+                      title: 'Favorites',
+                      tracks: lib.likedTracks,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [c.accentPrimary, c.accentSecondary],
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        ReiconFilledIcons.heart,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Favorites (Liked Songs)',
+                            style: AppTheme.bodyFont(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: c.inkPrimary,
+                            ),
+                          ),
+                          Text(
+                            '${lib.likedTracks.length} tracks',
+                            style: AppTheme.monoFont(fontSize: 11.5, color: c.inkMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(ReiconIcons.chevronRight, color: c.inkMuted),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                'Playlists (${lib.playlists.length})',
+                style: AppTheme.displayFont(fontSize: 19, color: c.inkPrimary),
+              ),
+            ),
+          ),
+
+          if (lib.playlists.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverToBoxAdapter(
+                child: GlassCard(
+                  padding: const EdgeInsets.all(20),
+                  child: Text(
+                    'Belum ada playlist. Klik + untuk bikin playlist baru (bisa campur YT Music & Spotify), atau klik Import untuk paste link playlist Spotify!',
+                    style: AppTheme.bodyFont(
+                      fontSize: 13,
+                      color: c.inkSecondary,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) {
+                    final pl = lib.playlists[index];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: GlassCard(
+                        padding: const EdgeInsets.all(12),
+                        borderRadius: 18,
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => _PlaylistDetailScreen(playlistId: pl.id),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            TrackArtwork(
+                              url: pl.coverUrl ??
+                                  (pl.tracks.isNotEmpty
+                                      ? pl.tracks.first.artworkUrl
+                                      : null),
+                              size: 52,
+                              borderRadius: 12,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    pl.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTheme.bodyFont(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: c.inkPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      if (pl.originSource != null) ...[
+                                        SourceBadge(
+                                          source: pl.originSource!,
+                                          compact: true,
+                                        ),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Text(
+                                        '${pl.tracks.length} tracks',
+                                        style: AppTheme.monoFont(
+                                          fontSize: 11,
+                                          color: c.inkMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(
+                                ReiconIcons.trash,
+                                size: 18,
+                                color: c.inkMuted,
+                              ),
+                              onPressed: () => ref
+                                  .read(libraryControllerProvider.notifier)
+                                  .deletePlaylist(pl.id),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                  childCount: lib.playlists.length,
+                ),
+              ),
+            ),
+
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: ref.watch(playerControllerProvider.select((s) => s.currentTrack != null))
+                  ? 168
+                  : 102,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showCreatePlaylistDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Playlist'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'e.g. Late Night Rain'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (ctrl.text.trim().isNotEmpty) {
+                ref
+                    .read(libraryControllerProvider.notifier)
+                    .createPlaylist(ctrl.text.trim());
+                Navigator.pop(ctx);
+              }
+            },
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showImportSpotifyDialog(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Import Spotify Playlist'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'https://open.spotify.com/playlist/...',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final url = ctrl.text.trim();
+              Navigator.pop(ctx);
+              final imported = await ref
+                  .read(libraryControllerProvider.notifier)
+                  .importSpotifyPlaylistByUrl(url);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      imported != null
+                          ? 'Imported "${imported.name}" (${imported.tracks.length} tracks)!'
+                          : 'Gagal import. Pastikan link playlist Spotify valid & publik.',
+                    ),
+                  ),
+                );
+              }
+            },
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlaylistDetailScreen extends ConsumerWidget {
+  final String playlistId;
+
+  const _PlaylistDetailScreen({required this.playlistId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final playlists = ref.watch(libraryControllerProvider).playlists;
+    final playlist = playlists.cast<UserPlaylist?>().firstWhere(
+          (p) => p?.id == playlistId,
+          orElse: () => null,
+        );
+
+    if (playlist == null) {
+      return const Scaffold(body: Center(child: Text('Playlist not found')));
+    }
+
+    return _TrackCollectionScreen(
+      title: playlist.name,
+      tracks: playlist.tracks,
+      onRemoveTrack: (trackId) => ref
+          .read(libraryControllerProvider.notifier)
+          .removeTrackFromPlaylist(playlist.id, trackId),
+    );
+  }
+}
+
+class _TrackCollectionScreen extends ConsumerWidget {
+  final String title;
+  final List<Track> tracks;
+  final ValueChanged<String>? onRemoveTrack;
+
+  const _TrackCollectionScreen({
+    required this.title,
+    required this.tracks,
+    this.onRemoveTrack,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = context.senritsu;
+    final dl = ref.watch(downloadControllerProvider);
+    final downloadedCount = tracks.where((t) => dl.isDownloaded(t)).length;
+    final anyDownloading = tracks.any((t) => dl.isDownloading(t));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: AppTheme.displayFont(fontSize: 20, color: c.inkPrimary),
+            ),
+            if (tracks.isNotEmpty)
+              Text(
+                '$downloadedCount/${tracks.length} offline (anti auto-clear)',
+                style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
+              ),
+          ],
+        ),
+        actions: [
+          if (tracks.isNotEmpty)
+            IconButton(
+              tooltip: 'Download All Offline',
+              icon: anyDownloading
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: c.accentSecondary,
+                      ),
+                    )
+                  : Icon(
+                      downloadedCount == tracks.length
+                          ? ReiconFilledIcons.checkCircle
+                          : ReiconIcons.download,
+                      color: downloadedCount == tracks.length
+                          ? c.accentSecondary
+                          : c.inkPrimary,
+                      size: 21,
+                    ),
+              onPressed: anyDownloading
+                  ? null
+                  : () async {
+                      HapticFeedback.lightImpact();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Mengunduh ${tracks.length} lagu ke Offline Downloads permanen...',
+                          ),
+                        ),
+                      );
+                      final done = await ref
+                          .read(downloadControllerProvider.notifier)
+                          .downloadPlaylist(tracks);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              '$done/${tracks.length} lagu tersimpan permanen offline!',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+            ),
+          if (tracks.isNotEmpty)
+            IconButton(
+              icon: Icon(Icons.play_arrow_rounded, size: 28, color: c.accentPrimary),
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                ref.read(playerControllerProvider.notifier).playTrack(
+                      tracks.first,
+                      contextQueue: tracks,
+                    );
+              },
+            ),
+        ],
+      ),
+      body: tracks.isEmpty
+          ? Center(
+              child: Text(
+                'Belum ada lagu di sini.',
+                style: AppTheme.bodyFont(color: c.inkSecondary),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
+              itemCount: tracks.length,
+              separatorBuilder: (_, _) => Divider(
+                height: 1,
+                indent: 69,
+                color: c.cardBorder.withValues(alpha: 0.5),
+              ),
+              itemBuilder: (context, index) {
+                final track = tracks[index];
+                return TrackListTile(
+                  track: track,
+                  onTap: () => ref
+                      .read(playerControllerProvider.notifier)
+                      .playTrack(track, contextQueue: tracks),
+                  trailingOverride: onRemoveTrack != null
+                      ? IconButton(
+                          icon: Icon(ReiconIcons.x, size: 17, color: c.inkMuted),
+                          onPressed: () => onRemoveTrack!(track.id),
+                        )
+                      : null,
+                );
+              },
+            ),
+    );
+  }
+}

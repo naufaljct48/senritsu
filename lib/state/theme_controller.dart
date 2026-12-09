@@ -1,0 +1,68 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../data/models/theme_settings.dart';
+import '../data/storage/local_storage.dart';
+import 'providers.dart';
+
+class ThemeController extends StateNotifier<ThemeSettings> {
+  final LocalStorage _storage;
+
+  ThemeController(this._storage) : super(const ThemeSettings()) {
+    _load();
+  }
+
+  Future<void> _load() async {
+    state = await _storage.getThemeSettings();
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    state = state.copyWith(themeMode: mode);
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setBackgroundStyle(BackgroundStyle style) async {
+    state = state.copyWith(backgroundStyle: style);
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setCustomPhoto(String path) async {
+    state = state.copyWith(
+      backgroundStyle: BackgroundStyle.customPhoto,
+      customPhotoPath: path,
+    );
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> clearCustomPhoto() async {
+    state = state.copyWith(
+      backgroundStyle: BackgroundStyle.albumFluid,
+      clearCustomPhoto: true,
+    );
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setBlur(double value) async {
+    state = state.copyWith(backgroundBlur: value);
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setDim(double value) async {
+    state = state.copyWith(backgroundDim: value);
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setAutoQueue(bool enabled) async {
+    state = state.copyWith(autoQueueEnabled: enabled);
+    await _storage.saveThemeSettings(state);
+  }
+
+  Future<void> setMaxStreamCacheMb(int mb) async {
+    state = state.copyWith(maxStreamCacheMb: mb);
+    await _storage.saveThemeSettings(state);
+  }
+}
+
+final themeControllerProvider =
+    StateNotifierProvider<ThemeController, ThemeSettings>((ref) {
+  return ThemeController(ref.read(localStorageProvider));
+});

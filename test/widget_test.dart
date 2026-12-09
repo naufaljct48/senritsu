@@ -1,0 +1,154 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:senritsu/data/models/playlist.dart';
+import 'package:senritsu/data/models/theme_settings.dart';
+import 'package:senritsu/data/models/track.dart';
+import 'package:senritsu/data/services/innertube_service.dart';
+import 'package:senritsu/data/services/lyrics_service.dart';
+import 'package:senritsu/data/services/spotify_service.dart';
+
+void main() {
+  group('LyricsService', () {
+    test('parses standard synced LRC timestamps and skips malformed lines', () {
+      final service = LyricsService();
+      final parsed = service.parseLrc(
+        '[00:12.34]First line\n[01:05.5]Second line\nInvalid line\n[02:00.000]Third',
+      );
+      expect(parsed.length, 3);
+      expect(parsed[0].timestamp, const Duration(seconds: 12, milliseconds: 340));
+      expect(parsed[0].text, 'First line');
+      expect(parsed[1].timestamp, const Duration(minutes: 1, seconds: 5, milliseconds: 500));
+      expect(parsed[2].timestamp, const Duration(minutes: 2));
+    });
+  });
+
+  group('SpotifyService', () {
+    test('parses public track and playlist URLs including localized intl paths', () {
+      final track = SpotifyService.parseSpotifyUrl(
+        'https://open.spotify.com/intl-id/track/4cOdK2wGLETKBW3PvgPWqT?si=abc',
+      );
+      expect(track?.type, 'track');
+      expect(track?.id, '4cOdK2wGLETKBW3PvgPWqT');
+
+      final playlist = SpotifyService.parseSpotifyUrl(
+        'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+      );
+      expect(playlist?.type, 'playlist');
+      expect(playlist?.id, '37i9dQZF1DXcBWIGoYBM5M');
+
+      expect(SpotifyService.parseSpotifyUrl('not a spotify link'), isNull);
+    });
+
+    test('extracts __NEXT_DATA__ entity JSON from Spotify embed HTML', () {
+      const html = '''
+        <html><body>
+        <script id="__NEXT_DATA__" type="application/json">
+          {"props":{"pageProps":{"state":{"data":{"entity":{"name":"Ghibli Rain","duration":185000}}}}}}
+        </script>
+        </body></html>
+      ''';
+      final entity = SpotifyService.extractNextDataEntity(html);
+      expect(entity, isNotNull);
+      expect(entity!['name'], 'Ghibli Rain');
+      expect(entity['duration'], 185000);
+    });
+
+    test('pickBestMatch prefers studio version over live/remix with closer duration', () {
+      const target = Track(
+        id: 'sp:1',
+        title: 'One Summer Day',
+        artist: 'Joe Hisaishi',
+        duration: Duration(minutes: 3, seconds: 10),
+        source: TrackSource.spotify,
+      );
+      final candidates = [
+        const Track(
+          id: 'yt:live',
+          title: 'One Summer Day (Live in Budokan)',
+          artist: 'Joe Hisaishi',
+          duration: Duration(minutes: 4, seconds: 20),
+          source: TrackSource.youtubeMusic,
+          videoId: 'live123',
+        ),
+        const Track(
+          id: 'yt:studio',
+          title: 'One Summer Day',
+          artist: 'Joe Hisaishi',
+          duration: Duration(minutes: 3, seconds: 11),
+          source: TrackSource.youtubeMusic,
+          videoId: 'studio456',
+        ),
+        const Track(
+          id: 'yt:spedup',
+          title: 'One Summer Day (Sped Up Remix)',
+          artist: 'LoFi Fan',
+          duration: Duration(minutes: 2, seconds: 30),
+          source: TrackSource.youtubeMusic,
+          videoId: 'sped789',
+        ),
+      ];
+      final best = SpotifyService.pickBestMatch(target, candidates);
+      expect(best.videoId, 'studio456');
+    });
+  });
+
+  group('InnerTubeService', () {
+    test('parses mm:ss and hh:mm:ss durations', () {
+      expect(
+        InnerTubeService.parseDurationText('3:42'),
+        const Duration(minutes: 3, seconds: 42),
+      );
+      expect(
+        InnerTubeService.parseDurationText('1:02:05'),
+        const Duration(hours: 1, minutes: 2, seconds: 5),
+      );
+      expect(InnerTubeService.parseDurationText('invalid'), Duration.zero);
+    });
+  });
+
+  group('Models JSON serialization', () {
+    test('ThemeSettings round-trips cleanly', () {
+      const original = ThemeSettings(
+        themeMode: ThemeMode.light,
+        backgroundStyle: BackgroundStyle.matchaRain,
+        customPhotoPath: '/var/mobile/photo.jpg',
+        backgroundBlur: 22.5,
+        backgroundDim: 0.42,
+        autoQueueEnabled: false,
+        maxStreamCacheMb: 1024,
+      );
+      final restored = ThemeSettings.fromJson(original.toJson());
+      expect(restored.themeMode, ThemeMode.light);
+      expect(restored.backgroundStyle, BackgroundStyle.matchaRain);
+      expect(restored.customPhotoPath, '/var/mobile/photo.jpg');
+      expect(restored.backgroundBlur, 22.5);
+      expect(restored.backgroundDim, 0.42);
+      expect(restored.autoQueueEnabled, false);
+      expect(restored.maxStreamCacheMb, 1024);
+    });
+
+    test('UserPlaylist round-trips tracks and metadata', () {
+      final pl = UserPlaylist(
+        id: 'local:1',
+        name: 'Midnight Study',
+        originSource: TrackSource.spotify,
+        tracks: const [
+          Track(
+            id: 'sp:abc',
+            title: 'Path of the Wind',
+            artist: 'Joe Hisaishi',
+            duration: Duration(minutes: 3, seconds: 16),
+            source: TrackSource.spotify,
+            spotifyId: 'abc',
+            videoId: 'yt_xyz',
+          ),
+        ],
+      );
+      final restored = UserPlaylist.fromJson(pl.toJson());
+      expect(restored.name, 'Midnight Study');
+      expect(restored.originSource, TrackSource.spotify);
+      expect(restored.tracks.length, 1);
+      expect(restored.tracks.first.videoId, 'yt_xyz');
+    });
+  });
+}

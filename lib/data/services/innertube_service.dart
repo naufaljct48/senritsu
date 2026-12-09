@@ -1,0 +1,686 @@
+import 'dart:async';
+import 'package:dio/dio.dart';
+import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import '../../core/constants/app_constants.dart';
+import '../models/track.dart';
+import 'potoken_webview_resolver.dart';
+
+class HomeShelf {
+  final String title;
+  final String? subtitle;
+  final List<Track> tracks;
+
+  const HomeShelf({
+    required this.title,
+    this.subtitle,
+    required this.tracks,
+  });
+}
+
+class ResolvedAudioStream {
+  final String url;
+  final Map<String, String> headers;
+  const ResolvedAudioStream({required this.url, this.headers = const {}});
+}
+
+class _CachedStream {
+  final ResolvedAudioStream stream;
+  final DateTime expiresAt;
+  const _CachedStream(this.stream, this.expiresAt);
+  bool get isValid => DateTime.now().isBefore(expiresAt);
+}
+
+/// Pure-client YouTube Music InnerTube & Multi-Tier Audio Stream Resolver.
+///
+/// Features:
+/// - YT Music `WEB_REMIX` Songs search (with `youtube_explode_dart` fallback)
+/// - YT Music `next` Up-Next / Radio recommendations
+/// - 4-tier audio stream resolver (`ANDROID_VR` -> `IOS` -> `youtube_explode_dart` -> Piped)
+/// - 4-hour in-memory URL cache so pre-resolved background transitions are instant
+class InnerTubeService {
+  final Dio _dio;
+  final YoutubeExplode _yt;
+  final PoTokenWebViewResolver _poTokenResolver;
+  final Map<String, _CachedStream> _streamCache = {};
+  String? _visitorData;
+
+  InnerTubeService({
+    Dio? dio,
+    YoutubeExplode? yt,
+    PoTokenWebViewResolver? poTokenResolver,
+  })  : _dio = dio ??
+            Dio(
+              BaseOptions(
+                connectTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 12),
+              ),
+            ),
+        _yt = yt ?? YoutubeExplode(),
+        _poTokenResolver = poTokenResolver ?? PoTokenWebViewResolver();
+
+  bool get hasActivePoToken => _poTokenResolver.hasValidToken;
+  void invalidatePoToken() => _poTokenResolver.invalidate();
+
+  /// Search songs on YouTube Music (Songs filter), falling back to youtube_explode_dart.
+  Future<List<Track>> searchSongs(String query, {int limit = 18}) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return [];
+
+    // 1. Primary: Official YT Music InnerTube WEB_REMIX Songs filter
+    final ytmTracks = await _searchYtMusicInnerTube(trimmed, limit: limit);
+    if (ytmTracks.isNotEmpty) return ytmTracks;
+
+    // 2. Fallback: youtube_explode_dart search
+    try {
+      final results = await _yt.search.search('$trimmed audio');
+      return results.take(limit).map((video) {
+        return Track(
+          id: 'yt:${video.id.value}',
+          title: video.title,
+          artist: video.author.replaceAll(' - Topic', '').trim(),
+          artworkUrl: video.thumbnails.highResUrl,
+          duration: video.duration ?? Duration.zero,
+          source: TrackSource.youtubeMusic,
+          videoId: video.id.value,
+        );
+      }).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Fetches live YouTube Music Home shelves (`FEmusic_home`: Quick Picks, Trending, Moods).
+  Future<List<HomeShelf>> fetchYtMusicHomeShelves() async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/browse',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'Referer': 'https://music.youtube.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          },
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+              'gl': 'ID',
+            },
+          },
+          'browseId': 'FEmusic_home',
+        },
+      );
+
+      final vd = res.data?['responseContext']?['visitorData'] as String?;
+      if (vd != null && vd.isNotEmpty) _visitorData = vd;
+
+      final tabs = res.data?['contents']?['singleColumnBrowseResultsRenderer']
+          ?['tabs'] as List<dynamic>?;
+      if (tabs == null || tabs.isEmpty) return [];
+
+      final sections = tabs.first['tabRenderer']?['content']
+          ?['sectionListRenderer']?['contents'] as List<dynamic>?;
+      if (sections == null) return [];
+
+      final shelves = <HomeShelf>[];
+      for (final section in sections) {
+        final carousel = section['musicCarouselShelfRenderer'];
+        if (carousel == null) continue;
+
+        final header = carousel['header']
+            ?['musicCarouselShelfBasicHeaderRenderer'];
+        final title = _extractRunsText(header?['title']) ?? 'Quick Picks';
+        final subtitle = _extractRunsText(header?['strapline']);
+        final contents = carousel['contents'] as List<dynamic>? ?? [];
+
+        final tracks = <Track>[];
+        for (final item in contents) {
+          // Format A: musicResponsiveListItemRenderer (Quick Picks songs)
+          final listItem = item['musicResponsiveListItemRenderer'];
+          if (listItem != null) {
+            final vid = listItem['playlistItemData']?['videoId'] as String?;
+            if (vid != null && vid.isNotEmpty) {
+              final flex = listItem['flexColumns'] as List<dynamic>? ?? [];
+              final tTitle = _extractFlexColumnText(flex, 0) ?? 'Unknown';
+              final sub = _extractFlexColumnText(flex, 1) ?? '';
+              final artist = sub.split(' • ').first.trim();
+              final thumbs = listItem['thumbnail']?['musicThumbnailRenderer']
+                  ?['thumbnail']?['thumbnails'] as List<dynamic>?;
+              final art = thumbs != null && thumbs.isNotEmpty
+                  ? _upscaleYtThumb(thumbs.last['url'] as String?)
+                  : null;
+              tracks.add(
+                Track(
+                  id: 'yt:$vid',
+                  title: tTitle,
+                  artist: artist.isNotEmpty ? artist : 'YouTube Music',
+                  artworkUrl: art,
+                  duration: Duration.zero,
+                  source: TrackSource.youtubeMusic,
+                  videoId: vid,
+                ),
+              );
+            }
+          }
+
+          // Format B: musicTwoRowItemRenderer (square cover art cards with videoId)
+          final twoRow = item['musicTwoRowItemRenderer'];
+          if (twoRow != null) {
+            final vid = twoRow['navigationEndpoint']?['watchEndpoint']
+                ?['videoId'] as String?;
+            if (vid != null && vid.isNotEmpty) {
+              final tTitle = _extractRunsText(twoRow['title']) ?? 'Unknown';
+              final sub = _extractRunsText(twoRow['subtitle']) ?? '';
+              final artist = sub.split(' • ').first.trim();
+              final thumbs = twoRow['thumbnailRenderer']
+                  ?['musicThumbnailRenderer']?['thumbnail']?['thumbnails']
+                  as List<dynamic>?;
+              final art = thumbs != null && thumbs.isNotEmpty
+                  ? _upscaleYtThumb(thumbs.last['url'] as String?)
+                  : null;
+              tracks.add(
+                Track(
+                  id: 'yt:$vid',
+                  title: tTitle,
+                  artist: artist.isNotEmpty ? artist : 'YouTube Music',
+                  artworkUrl: art,
+                  duration: Duration.zero,
+                  source: TrackSource.youtubeMusic,
+                  videoId: vid,
+                ),
+              );
+            }
+          }
+        }
+
+        if (tracks.length >= 3) {
+          shelves.add(
+            HomeShelf(
+              title: title,
+              subtitle: subtitle,
+              tracks: tracks.take(14).toList(),
+            ),
+          );
+        }
+        if (shelves.length >= 3) break;
+      }
+      return shelves;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Fetches "Up Next" / Radio recommendations from YouTube Music for auto-queue.
+  Future<List<Track>> fetchRelatedTracks(String videoId, {int limit = 10}) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/next',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'Referer': 'https://music.youtube.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          },
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+              'gl': 'US',
+            },
+          },
+          'videoId': videoId,
+          'playlistId': 'RDAMVM$videoId',
+          'isAudioOnly': true,
+        },
+      );
+
+      final tabs = res.data?['contents']?['singleColumnMusicWatchNextResultsRenderer']
+          ?['tabbedRenderer']?['watchNextTabbedResultsRenderer']?['tabs'] as List?;
+      if (tabs == null || tabs.isEmpty) return [];
+
+      final contents = tabs.first['tabRenderer']?['content']
+          ?['musicQueueRenderer']?['content']?['playlistPanelRenderer']
+          ?['contents'] as List?;
+      if (contents == null) return [];
+
+      final tracks = <Track>[];
+      for (final item in contents) {
+        final renderer = item['playlistPanelVideoRenderer'];
+        if (renderer == null) continue;
+        final id = renderer['videoId'] as String?;
+        if (id == null || id == videoId) continue;
+
+        final title = _extractRunsText(renderer['title']) ?? 'Unknown';
+        final artist =
+            _extractRunsText(renderer['shortBylineText'])?.split(' • ').first ??
+                'Unknown Artist';
+        final lengthText = _extractRunsText(renderer['lengthText']);
+        final thumbs =
+            renderer['thumbnail']?['thumbnails'] as List<dynamic>?;
+        final art = thumbs != null && thumbs.isNotEmpty
+            ? _upscaleYtThumb(thumbs.last['url'] as String?)
+            : null;
+
+        tracks.add(
+          Track(
+            id: 'yt:$id',
+            title: title,
+            artist: artist,
+            artworkUrl: art,
+            duration: parseDurationText(lengthText),
+            source: TrackSource.youtubeMusic,
+            videoId: id,
+          ),
+        );
+        if (tracks.length >= limit) break;
+      }
+      return tracks;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Resolves a playable audio URL + required HTTP headers with 4-hour caching
+  /// and live 1KB Range-probe verification so 403-blocked itags (e.g. ANDROID webm 251)
+  /// are automatically skipped in favor of streams returning HTTP 200/206.
+  Future<ResolvedAudioStream?> resolveAudioStream(
+    String videoId, {
+    List<String> pipedInstances = AppConstants.defaultPipedInstances,
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final cached = _streamCache[videoId];
+      if (cached != null && cached.isValid) return cached.stream;
+    }
+
+    // Tier 0: Mint or reuse Anonymous BotGuard PoToken via hidden WebView
+    final minted = await _poTokenResolver.ensurePoToken(
+      seedVideoId: videoId,
+      forceRefresh: forceRefresh,
+    );
+    if (minted?.visitorData != null && minted!.visitorData!.isNotEmpty) {
+      _visitorData = minted.visitorData;
+    }
+
+    ResolvedAudioStream? resolved;
+
+    // Tier 0b: Direct BotGuard-signed audio URL intercepted straight from WebView (only for matching seedVideoId)
+    if (minted != null &&
+        minted.seedVideoId == videoId &&
+        minted.directAudioUrl != null) {
+      final candidate = ResolvedAudioStream(
+        url: minted.directAudioUrl!,
+        headers: {'User-Agent': minted.userAgent},
+      );
+      if (await _probeStreamFullness(candidate) == 2) {
+        resolved = candidate;
+      }
+    }
+
+    // Tier 1: Direct InnerTube IOS 20.10.4 + BotGuard PoToken + visitorData
+    resolved ??= await _resolveViaInnerTubeIos(videoId, poToken: minted?.poToken);
+
+    // Tier 2: youtube_explode_dart with YoutubeApiClient.android
+    // Prefer audio/mp4 (itag 140/139) first because ANDROID webm/opus (251) often returns 403.
+    if (resolved == null) {
+      try {
+        const client = YoutubeApiClient.android;
+        final manifest = await _yt.videos.streamsClient.getManifest(
+          videoId,
+          ytClients: [client],
+        );
+        final ua = client.headers['User-Agent']?.toString();
+        final audioCandidates = List<StreamInfo>.from(manifest.audioOnly)
+          ..sort((a, b) {
+            final aIsMp4 = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+            final bIsMp4 = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+            if (aIsMp4 != bIsMp4) return bIsMp4.compareTo(aIsMp4);
+            return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+          });
+        // Include muxed streams (e.g. itag 18) as fallback — libmpv has `vid=no` so
+        // only the AAC audio track is decoded, and itag 18 rarely triggers mid-file 403s.
+        final allCandidates = <StreamInfo>[
+          ...audioCandidates,
+          ...manifest.muxed,
+        ];
+
+        ResolvedAudioStream? partialFallback;
+        for (final s in allCandidates) {
+          final rawUrl = s.url.toString();
+          final pot = minted?.poToken;
+          final finalUrl = (pot != null && pot.isNotEmpty && !rawUrl.contains('pot='))
+              ? '$rawUrl&pot=${Uri.encodeQueryComponent(pot)}'
+              : rawUrl;
+          final candidate = ResolvedAudioStream(
+            url: finalUrl,
+            headers: {'User-Agent': ?ua},
+          );
+          final reach = await _probeStreamFullness(candidate);
+          if (reach == 2) {
+            resolved = candidate;
+            break;
+          } else if (reach == 1) {
+            partialFallback ??= candidate;
+          }
+        }
+        resolved ??= partialFallback;
+      } catch (_) {}
+    }
+
+    // Tier 3: Configurable Piped instances
+    if (resolved == null) {
+      for (final base in pipedInstances) {
+        final cleanBase = base.endsWith('/')
+            ? base.substring(0, base.length - 1)
+            : base;
+        try {
+          final res =
+              await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
+          final streams = res.data?['audioStreams'] as List<dynamic>?;
+          if (streams != null && streams.isNotEmpty) {
+            streams.sort(
+              (a, b) => ((b['bitrate'] as num?) ?? 0)
+                  .compareTo((a['bitrate'] as num?) ?? 0),
+            );
+            for (final item in streams.take(3)) {
+              final url = item['url'] as String?;
+              if (url == null || url.isEmpty) continue;
+              final candidate = ResolvedAudioStream(url: url);
+              if (await _verifyStreamReachable(candidate)) {
+                resolved = candidate;
+                break;
+              }
+            }
+            if (resolved != null) break;
+          }
+        } catch (_) {
+          continue;
+        }
+      }
+    }
+
+    if (resolved != null) {
+      _streamCache[videoId] = _CachedStream(
+        resolved,
+        DateTime.now().add(const Duration(hours: 4)),
+      );
+    }
+    return resolved;
+  }
+
+  /// Returns:
+  /// - `2` if both start (`0-1023`) AND mid-file (`600000-601023`) return 200/206 (full-song safe)
+  /// - `1` if only start (`0-1023`) returns 200/206
+  /// - `0` if unreachable / 403
+  Future<int> _probeStreamFullness(ResolvedAudioStream stream) async {
+    final startOk = await _verifyRange(stream, 'bytes=0-1023');
+    if (!startOk) return 0;
+    final midOk = await _verifyRange(stream, 'bytes=600000-601023');
+    return midOk ? 2 : 1;
+  }
+
+  Future<bool> _verifyStreamReachable(ResolvedAudioStream stream) =>
+      _verifyRange(stream, 'bytes=0-1023');
+
+  Future<bool> _verifyRange(ResolvedAudioStream stream, String range) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        stream.url,
+        options: Options(
+          responseType: ResponseType.bytes,
+          validateStatus: (_) => true,
+          headers: {
+            'Range': range,
+            ...stream.headers,
+          },
+        ),
+      );
+      return res.statusCode == 200 || res.statusCode == 206;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Pre-warms the stream URL cache for seamless iOS background transitions.
+  Future<void> preResolve(
+    String videoId, {
+    List<String> pipedInstances = AppConstants.defaultPipedInstances,
+  }) async {
+    final cached = _streamCache[videoId];
+    if (cached != null && cached.isValid) return;
+    await resolveAudioStream(videoId, pipedInstances: pipedInstances);
+  }
+
+  Future<List<Track>> _searchYtMusicInnerTube(
+    String query, {
+    int limit = 18,
+  }) async {
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/search',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'Referer': 'https://music.youtube.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          },
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20250501.01.00',
+              'hl': 'en',
+              'gl': 'US',
+            },
+          },
+          'query': query,
+          // Filter exclusively to YT Music "Songs" (studio audio, not random videos)
+          'params': 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D',
+        },
+      );
+
+      final tabs = res.data?['contents']?['tabbedSearchResultsRenderer']?['tabs']
+          as List<dynamic>?;
+      if (tabs == null || tabs.isEmpty) return [];
+
+      final sections = tabs.first['tabRenderer']?['content']
+          ?['sectionListRenderer']?['contents'] as List<dynamic>?;
+      if (sections == null) return [];
+
+      final tracks = <Track>[];
+      for (final section in sections) {
+        final shelf = section['musicShelfRenderer'];
+        if (shelf == null) continue;
+        final items = shelf['contents'] as List<dynamic>?;
+        if (items == null) continue;
+
+        for (final item in items) {
+          final renderer = item['musicResponsiveListItemRenderer'];
+          if (renderer == null) continue;
+
+          final videoId = renderer['playlistItemData']?['videoId'] as String?;
+          if (videoId == null || videoId.isEmpty) continue;
+
+          final flexColumns = renderer['flexColumns'] as List<dynamic>?;
+          if (flexColumns == null || flexColumns.isEmpty) continue;
+
+          final title = _extractFlexColumnText(flexColumns, 0) ?? 'Unknown';
+          final subtitle = _extractFlexColumnText(flexColumns, 1) ?? '';
+          final parts = subtitle.split(' • ').map((e) => e.trim()).toList();
+
+          String artist = 'Unknown Artist';
+          String? album;
+          Duration duration = Duration.zero;
+
+          for (final part in parts) {
+            if (RegExp(r'^\d{1,2}:\d{2}(:\d{2})?$').hasMatch(part)) {
+              duration = parseDurationText(part);
+            } else if (part.toLowerCase() == 'song' ||
+                part.toLowerCase() == 'video' ||
+                part.contains('plays')) {
+              continue;
+            } else if (artist == 'Unknown Artist') {
+              artist = part;
+            } else {
+              album ??= part;
+            }
+          }
+
+          final thumbs = renderer['thumbnail']?['musicThumbnailRenderer']
+              ?['thumbnail']?['thumbnails'] as List<dynamic>?;
+          final art = thumbs != null && thumbs.isNotEmpty
+              ? _upscaleYtThumb(thumbs.last['url'] as String?)
+              : null;
+
+          tracks.add(
+            Track(
+              id: 'yt:$videoId',
+              title: title,
+              artist: artist,
+              album: album,
+              artworkUrl: art,
+              duration: duration,
+              source: TrackSource.youtubeMusic,
+              videoId: videoId,
+            ),
+          );
+          if (tracks.length >= limit) break;
+        }
+      }
+      return tracks;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<ResolvedAudioStream?> _resolveViaInnerTubeIos(
+    String videoId, {
+    String? poToken,
+  }) async {
+    const iosUa =
+        'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
+    try {
+      final res = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytPlayerBaseUrl}/player',
+        options: Options(
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': iosUa,
+            'X-YouTube-Client-Name': '5',
+            'X-YouTube-Client-Version': '20.10.4',
+            'X-Goog-Visitor-Id': ?_visitorData,
+          },
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'IOS',
+              'clientVersion': '20.10.4',
+              'deviceModel': 'iPhone16,2',
+              'osName': 'iPhone',
+              'osVersion': '18.3.2.22D82',
+              'visitorData': ?_visitorData,
+              'hl': 'en',
+            },
+          },
+          if (poToken != null && poToken.isNotEmpty)
+            'serviceIntegrityDimensions': {'poToken': poToken},
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+        },
+      );
+
+      final adaptive =
+          (res.data?['streamingData']?['adaptiveFormats'] as List<dynamic>?) ?? [];
+      final muxed =
+          (res.data?['streamingData']?['formats'] as List<dynamic>?) ?? [];
+
+      final audioFormats = adaptive.where((f) {
+        final mime = (f['mimeType'] as String?) ?? '';
+        final url = f['url'] as String?;
+        return mime.startsWith('audio/') && url != null && url.isNotEmpty;
+      }).toList()
+        ..sort(
+          (a, b) => ((b['bitrate'] as num?) ?? 0)
+              .compareTo((a['bitrate'] as num?) ?? 0),
+        );
+
+      final muxedWithUrl = muxed.where((f) {
+        final url = f['url'] as String?;
+        return url != null && url.isNotEmpty;
+      }).toList();
+
+      ResolvedAudioStream? partialFallback;
+      for (final fmt in [...audioFormats, ...muxedWithUrl]) {
+        final rawUrl = fmt['url'] as String;
+        final finalUrl = (poToken != null &&
+                poToken.isNotEmpty &&
+                !rawUrl.contains('pot='))
+            ? '$rawUrl&pot=${Uri.encodeQueryComponent(poToken)}'
+            : rawUrl;
+        final candidate = ResolvedAudioStream(
+          url: finalUrl,
+          headers: const {'User-Agent': iosUa},
+        );
+        final reach = await _probeStreamFullness(candidate);
+        if (reach == 2) return candidate;
+        if (reach == 1) partialFallback ??= candidate;
+      }
+      return partialFallback;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _extractFlexColumnText(List<dynamic> columns, int index) {
+    if (index >= columns.length) return null;
+    final text = columns[index]['musicResponsiveListItemFlexColumnRenderer']
+        ?['text'];
+    return _extractRunsText(text);
+  }
+
+  String? _extractRunsText(dynamic obj) {
+    if (obj is! Map<String, dynamic>) return null;
+    final runs = obj['runs'] as List<dynamic>?;
+    if (runs == null || runs.isEmpty) return null;
+    return runs.map((r) => (r['text'] as String?) ?? '').join();
+  }
+
+  String? _upscaleYtThumb(String? url) {
+    if (url == null) return null;
+    return url.replaceAll(RegExp(r'=w\d+-h\d+'), '=w544-h544');
+  }
+
+  static Duration parseDurationText(String? text) {
+    if (text == null || text.isEmpty) return Duration.zero;
+    final segments = text.split(':').map((s) => int.tryParse(s.trim())).toList();
+    if (segments.any((e) => e == null)) return Duration.zero;
+    if (segments.length == 2) {
+      return Duration(minutes: segments[0]!, seconds: segments[1]!);
+    }
+    if (segments.length == 3) {
+      return Duration(
+        hours: segments[0]!,
+        minutes: segments[1]!,
+        seconds: segments[2]!,
+      );
+    }
+    return Duration.zero;
+  }
+
+  void dispose() => _yt.close();
+}
