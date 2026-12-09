@@ -2,6 +2,16 @@ name: Build iOS Unsigned IPA (Sideloadly)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner pool'
+        required: false
+        default: 'macos-15-intel'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-14
+          - macos-latest
   push:
     branches: [ main ]
     tags: [ 'v*' ]
@@ -9,7 +19,7 @@ on:
 jobs:
   build-ios:
     name: Build Unsigned IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
