@@ -14,6 +14,7 @@ class LibraryState {
   final Map<String, String> videoOverrides;
   final String? spotifySpDc;
   final bool spotifyConnected;
+  final String? spotifyAccountName;
   final bool ytMusicConnected;
   final String? ytMusicAccountName;
   final List<String> pipedInstances;
@@ -27,6 +28,7 @@ class LibraryState {
     this.videoOverrides = const {},
     this.spotifySpDc,
     this.spotifyConnected = false,
+    this.spotifyAccountName,
     this.ytMusicConnected = false,
     this.ytMusicAccountName,
     this.pipedInstances = AppConstants.defaultPipedInstances,
@@ -44,6 +46,8 @@ class LibraryState {
     String? spotifySpDc,
     bool clearSpotifySpDc = false,
     bool? spotifyConnected,
+    String? spotifyAccountName,
+    bool clearSpotifyAccount = false,
     bool? ytMusicConnected,
     String? ytMusicAccountName,
     bool clearYtMusicAccount = false,
@@ -59,6 +63,9 @@ class LibraryState {
       spotifySpDc:
           clearSpotifySpDc ? null : (spotifySpDc ?? this.spotifySpDc),
       spotifyConnected: spotifyConnected ?? this.spotifyConnected,
+      spotifyAccountName: clearSpotifyAccount
+          ? null
+          : (spotifyAccountName ?? this.spotifyAccountName),
       ytMusicConnected: ytMusicConnected ?? this.ytMusicConnected,
       ytMusicAccountName: clearYtMusicAccount
           ? null
@@ -86,6 +93,7 @@ class LibraryController extends StateNotifier<LibraryState> {
     final playlists = await _storage.getPlaylists();
     final overrides = await _storage.getVideoOverrides();
     final spDc = await _storage.getSpotifySpDc();
+    final (spTok, spExp, spName) = await _storage.getSpotifySessionMeta();
     final ytCookie = await _storage.getYtMusicCookie();
     final ytAccountName = await _storage.getYtMusicAccountName();
     final ytVisitor = await _storage.getYtMusicVisitorData();
@@ -94,6 +102,9 @@ class LibraryController extends StateNotifier<LibraryState> {
     if (ytCookie != null && ytCookie.isNotEmpty) {
       _innerTube.setAuthCookie(ytCookie, visitorData: ytVisitor);
     }
+    if (spTok != null && spTok.isNotEmpty) {
+      _spotify.setCapturedToken(spTok, expiryMs: spExp);
+    }
 
     state = state.copyWith(
       likedTracks: liked,
@@ -101,16 +112,18 @@ class LibraryController extends StateNotifier<LibraryState> {
       playlists: playlists,
       videoOverrides: overrides,
       spotifySpDc: spDc,
-      spotifyConnected: spDc != null && spDc.isNotEmpty,
+      spotifyConnected:
+          (spDc != null && spDc.isNotEmpty) || _spotify.hasValidToken,
+      spotifyAccountName: spName,
       ytMusicConnected: _innerTube.isAuthenticated,
       ytMusicAccountName: ytAccountName,
       pipedInstances: piped,
     );
 
-    if (spDc != null && spDc.isNotEmpty) {
+    if (spDc != null && spDc.isNotEmpty && !_spotify.hasValidToken) {
       final token = await _spotify.refreshWebToken(spDc);
-      if (mounted) {
-        state = state.copyWith(spotifyConnected: token != null);
+      if (mounted && token != null) {
+        state = state.copyWith(spotifyConnected: true);
       }
     }
 
@@ -210,17 +223,49 @@ class LibraryController extends StateNotifier<LibraryState> {
     return imported;
   }
 
-  Future<bool> saveSpotifySpDc(String? cookie) async {
+  Future<bool> saveSpotifySpDc(
+    String? cookie, {
+    String? accessToken,
+    int? expiryMs,
+  }) async {
     if (cookie == null || cookie.trim().isEmpty) {
+      _spotify.clearToken();
       await _storage.setSpotifySpDc(null);
-      state = state.copyWith(clearSpotifySpDc: true, spotifyConnected: false);
+      state = state.copyWith(
+        clearSpotifySpDc: true,
+        clearSpotifyAccount: true,
+        spotifyConnected: false,
+      );
       return false;
     }
+
     final cleaned = cookie.trim();
     await _storage.setSpotifySpDc(cleaned);
-    final token = await _spotify.refreshWebToken(cleaned);
-    final ok = token != null;
-    state = state.copyWith(spotifySpDc: cleaned, spotifyConnected: ok);
+
+    String? verifiedToken;
+    if (accessToken != null && accessToken.trim().isNotEmpty) {
+      _spotify.setCapturedToken(accessToken, expiryMs: expiryMs);
+      verifiedToken = accessToken.trim();
+    } else {
+      verifiedToken = await _spotify.refreshWebToken(cleaned);
+    }
+
+    String? displayName;
+    if (verifiedToken != null) {
+      displayName = await _spotify.fetchProfileDisplayName(verifiedToken);
+      await _storage.setSpotifySessionMeta(
+        accessToken: verifiedToken,
+        expiryMs: expiryMs,
+        accountName: displayName,
+      );
+    }
+
+    final ok = verifiedToken != null;
+    state = state.copyWith(
+      spotifySpDc: cleaned,
+      spotifyConnected: ok,
+      spotifyAccountName: displayName ?? state.spotifyAccountName,
+    );
     return ok;
   }
 

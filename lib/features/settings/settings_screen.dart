@@ -323,8 +323,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   title: const Text('Spotify Account (Auto Login)'),
                   subtitle: Text(
                     lib.spotifyConnected
-                        ? 'Connected — search & personal playlists aktif'
-                        : 'Tap untuk login Spotify langsung (cookie sp_dc otomatis diambil)',
+                        ? 'Connected (${lib.spotifyAccountName ?? "Spotify"}) — search & playlists aktif'
+                        : 'Tap untuk login Spotify langsung (token & sp_dc otomatis)',
                   ),
                   trailing: lib.spotifyConnected
                       ? Icon(
@@ -500,7 +500,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 18),
           Center(
             child: Text(
-              'Senritsu 旋律  •  v0.1.3',
+              'Senritsu 旋律  •  v0.1.5',
               style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
             ),
           ),
@@ -557,9 +557,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ListTile(
               leading: Icon(ReiconIcons.login, color: c.accentPrimary),
               title: const Text('Ganti / Login Ulang Akun Google'),
+              subtitle: const Text(
+                'Hapus session lama dulu agar bisa pilih akun lain',
+              ),
               onTap: () async {
                 Navigator.pop(ctx);
-                await _launchGoogleLoginFlow(context);
+                await _launchGoogleLoginFlow(context, clearSessionFirst: true);
               },
             ),
             ListTile(
@@ -587,10 +590,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Future<void> _launchGoogleLoginFlow(BuildContext context) async {
+  Future<void> _launchGoogleLoginFlow(
+    BuildContext context, {
+    bool clearSessionFirst = false,
+  }) async {
     final res = await AccountLoginWebView.open(
       context,
       mode: AccountLoginMode.googleYtMusic,
+      clearSessionFirst: clearSessionFirst,
     );
     if (res == null || res.cookieHeader == null) return;
 
@@ -640,16 +647,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ListTile(
               leading: Icon(ReiconIcons.vinyl, color: c.spotifyGreen),
               title: Text(
-                lib.spotifyConnected
-                    ? 'Login Ulang Spotify (Auto sp_dc)'
-                    : 'Login Spotify di App (Auto sp_dc)',
+                (lib.spotifyConnected || lib.spotifySpDc != null)
+                    ? 'Ganti Akun / Login Ulang Spotify'
+                    : 'Login Spotify di App (Otomatis)',
               ),
-              subtitle: const Text(
-                'Login biasa — cookie sp_dc otomatis diambil tanpa copas manual',
+              subtitle: Text(
+                (lib.spotifyConnected || lib.spotifySpDc != null)
+                    ? 'Bersihkan cookie lama & login ulang dengan akun Spotify lo'
+                    : 'Login biasa — token & sp_dc otomatis diambil tanpa copas manual',
               ),
               onTap: () async {
                 Navigator.pop(ctx);
-                await _launchSpotifyLoginFlow(context);
+                await _launchSpotifyLoginFlow(
+                  context,
+                  clearSessionFirst:
+                      lib.spotifyConnected || lib.spotifySpDc != null,
+                );
               },
             ),
             if (lib.spotifyConnected)
@@ -678,7 +691,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _showSpotifyCookieDialog(context);
               },
             ),
-            if (lib.spotifyConnected)
+            if (lib.spotifyConnected || lib.spotifySpDc != null)
               ListTile(
                 leading: Icon(ReiconIcons.trash, color: c.ytCoral),
                 title: const Text('Logout Spotify'),
@@ -701,16 +714,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Future<void> _launchSpotifyLoginFlow(BuildContext context) async {
+  Future<void> _launchSpotifyLoginFlow(
+    BuildContext context, {
+    bool clearSessionFirst = false,
+  }) async {
     final res = await AccountLoginWebView.open(
       context,
       mode: AccountLoginMode.spotify,
+      clearSessionFirst: clearSessionFirst,
     );
     if (res == null || res.spDc == null) return;
 
     final ok = await ref
         .read(libraryControllerProvider.notifier)
-        .saveSpotifySpDc(res.spDc);
+        .saveSpotifySpDc(
+          res.spDc,
+          accessToken: res.spotifyAccessToken,
+          expiryMs: res.spotifyTokenExpiryMs,
+        );
     if (ok) {
       final count = await ref
           .read(libraryControllerProvider.notifier)

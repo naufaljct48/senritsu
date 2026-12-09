@@ -46,8 +46,38 @@ class SpotifyService {
     return SpotifyUrlInfo(match.group(1)!, match.group(2)!);
   }
 
+  /// Seeds a live Bearer access token captured directly from Spotify's WebView player
+  /// (completely bypasses Spotify's 2025/2026 `/get_access_token` TOTP wall).
+  void setCapturedToken(String token, {int? expiryMs}) {
+    _cachedAccessToken = token.trim();
+    _tokenExpiry = expiryMs != null
+        ? DateTime.fromMillisecondsSinceEpoch(expiryMs)
+        : DateTime.now().add(const Duration(minutes: 50));
+  }
+
+  void clearToken() {
+    _cachedAccessToken = null;
+    _tokenExpiry = null;
+  }
+
+  /// Verifies that an access token actually works against `api.spotify.com/v1/me`.
+  Future<String?> fetchProfileDisplayName(String token) async {
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        'https://api.spotify.com/v1/me',
+        options: Options(headers: {'Authorization': 'Bearer $token'}),
+      );
+      return (res.data?['display_name'] as String?) ??
+          (res.data?['id'] as String?);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Exchanges an `sp_dc` cookie for a Spotify Web Player access token.
+  /// Falls back cleanly to any valid WebView-captured token if `/get_access_token` requires TOTP.
   Future<String?> refreshWebToken(String spDcCookie) async {
+    if (hasValidToken) return _cachedAccessToken;
     try {
       final res = await _dio.get<Map<String, dynamic>>(
         'https://open.spotify.com/get_access_token?reason=transport&productType=web_player',
@@ -55,7 +85,7 @@ class SpotifyService {
           headers: {
             'Cookie': 'sp_dc=${spDcCookie.trim()}',
             'User-Agent':
-                'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15',
           },
         ),
       );

@@ -184,11 +184,16 @@ class LibraryScreen extends ConsumerWidget {
                                 final res = await AccountLoginWebView.open(
                                   context,
                                   mode: AccountLoginMode.spotify,
+                                  clearSessionFirst: lib.spotifySpDc != null,
                                 );
                                 if (res?.spDc != null) {
                                   final ok = await ref
                                       .read(libraryControllerProvider.notifier)
-                                      .saveSpotifySpDc(res!.spDc);
+                                      .saveSpotifySpDc(
+                                        res!.spDc,
+                                        accessToken: res.spotifyAccessToken,
+                                        expiryMs: res.spotifyTokenExpiryMs,
+                                      );
                                   if (ok) {
                                     final count = await ref
                                         .read(libraryControllerProvider.notifier)

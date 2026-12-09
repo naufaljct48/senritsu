@@ -7,6 +7,9 @@ import '../models/track.dart';
 
 class LocalStorage {
   static const _keySpotifySpDc = 'spotify_sp_dc';
+  static const _keySpotifyAccessToken = 'spotify_access_token';
+  static const _keySpotifyTokenExpiry = 'spotify_token_expiry';
+  static const _keySpotifyAccountName = 'spotify_account_name';
   static const _keyYtMusicCookie = 'yt_music_cookie';
   static const _keyYtMusicAccountName = 'yt_music_account_name';
   static const _keyYtMusicVisitorData = 'yt_music_visitor_data';
@@ -27,8 +30,38 @@ class LocalStorage {
     final prefs = await SharedPreferences.getInstance();
     if (cookie == null || cookie.trim().isEmpty) {
       await prefs.remove(_keySpotifySpDc);
+      await prefs.remove(_keySpotifyAccessToken);
+      await prefs.remove(_keySpotifyTokenExpiry);
+      await prefs.remove(_keySpotifyAccountName);
     } else {
       await prefs.setString(_keySpotifySpDc, cookie.trim());
+    }
+  }
+
+  Future<(String? token, int? expiryMs, String? accountName)>
+      getSpotifySessionMeta() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (
+      prefs.getString(_keySpotifyAccessToken),
+      prefs.getInt(_keySpotifyTokenExpiry),
+      prefs.getString(_keySpotifyAccountName),
+    );
+  }
+
+  Future<void> setSpotifySessionMeta({
+    String? accessToken,
+    int? expiryMs,
+    String? accountName,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (accessToken != null && accessToken.isNotEmpty) {
+      await prefs.setString(_keySpotifyAccessToken, accessToken);
+    }
+    if (expiryMs != null) {
+      await prefs.setInt(_keySpotifyTokenExpiry, expiryMs);
+    }
+    if (accountName != null && accountName.isNotEmpty) {
+      await prefs.setString(_keySpotifyAccountName, accountName);
     }
   }
 
