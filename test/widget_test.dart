@@ -4,6 +4,7 @@ import 'package:senritsu/data/models/playlist.dart';
 import 'package:senritsu/data/models/theme_settings.dart';
 import 'package:senritsu/data/models/track.dart';
 import 'package:senritsu/data/services/innertube_service.dart';
+import 'package:senritsu/data/services/local_stream_proxy.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/romanizer_service.dart';
 import 'package:senritsu/data/services/spotify_service.dart';
@@ -212,6 +213,38 @@ void main() {
       expect(PlayerController.computeReorderedCurrentIndex(2, 0, 4), 1);
       // Moving two tracks both below current -> current stays untouched
       expect(PlayerController.computeReorderedCurrentIndex(0, 2, 4), 0);
+    });
+  });
+
+  group('LocalStreamProxy completeness guard', () {
+    test('rejects truncated 1-minute clips and accepts full-song downloads', () {
+      // 1MB truncated out of 3.4MB expected -> MUST reject!
+      expect(
+        LocalStreamProxy.isDownloadComplete(
+          bytesWritten: 1024 * 1024,
+          expectedLength: 3400000,
+          hadError: false,
+        ),
+        false,
+      );
+      // Full 10.69MB out of 10.69MB -> accept!
+      expect(
+        LocalStreamProxy.isDownloadComplete(
+          bytesWritten: 10690000,
+          expectedLength: 10690000,
+          hadError: false,
+        ),
+        true,
+      );
+      // Error during download -> reject!
+      expect(
+        LocalStreamProxy.isDownloadComplete(
+          bytesWritten: 3400000,
+          expectedLength: 3400000,
+          hadError: true,
+        ),
+        false,
+      );
     });
   });
 }

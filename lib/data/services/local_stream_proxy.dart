@@ -94,6 +94,22 @@ class LocalStreamProxy {
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
+    // One-time cache migration (v2): purge any truncated 1-minute temp cache files
+    // from older builds so tracks never replay truncated clips. Permanent Offline Downloads untouched!
+    final marker = File('${dir.path}${Platform.pathSeparator}.cache_v2_ok');
+    if (!await marker.exists()) {
+      await for (final entity in dir.list()) {
+        if (entity is File &&
+            (entity.path.endsWith('.audio') || entity.path.endsWith('.part'))) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+      try {
+        await marker.writeAsString('ok');
+      } catch (_) {}
+    }
     return dir;
   }
 
@@ -289,54 +305,26 @@ class LocalStreamProxy {
   Future<void> _runDownloadJob(_DownloadJob job, {required bool enforceLru}) async {
     RandomAccessFile? raf;
     try {
-      if (job.totalLength == null || job.totalLength! <= 0) {
-        final probeUri = _buildRangeUri(job.upstreamUri, 0, 0);
-        final probeReq = await _client.openUrl('GET', probeUri);
-        probeReq.followRedirects = true;
-        job.headers.forEach((k, v) => probeReq.headers.set(k, v));
-        if (job.upstreamUri.queryParameters['c'] == 'ANDROID') {
-          probeReq.headers.set(HttpHeaders.rangeHeader, 'bytes=0-0');
-        }
-        final probeRes = await probeReq.close();
-        final ct = probeRes.headers.value(HttpHeaders.contentTypeHeader);
-        if (ct != null && ct.isNotEmpty) job.contentType = ct;
-        final cr = probeRes.headers.value(HttpHeaders.contentRangeHeader);
-        if (cr != null && cr.contains('/')) {
-          job.totalLength = int.tryParse(cr.split('/').last.trim());
-        }
-        await probeRes.drain<void>();
-      }
-
       if (await job.partFile.exists()) {
         await job.partFile.delete();
       }
       await job.partFile.create(recursive: true);
       raf = await job.partFile.open(mode: FileMode.writeOnly);
 
-      final endByte = (job.totalLength != null && job.totalLength! > 0)
-          ? job.totalLength! - 1
-          : null;
-      final isAndroidClient = job.upstreamUri.queryParameters['c'] == 'ANDROID';
-
-      HttpClientResponse? res = await _openUpstream(
+      final res = await _openUpstream(
+        job.upstreamUri,
+        job.headers,
+        rangeHeader: null, // Direct full GET avoids extra probe roundtrip & preserves Content-Length!
+      ) ?? await _openUpstream(
         job.upstreamUri,
         job.headers,
         rangeHeader: 'bytes=0-',
       );
-      if (res == null && endByte != null) {
-        res = await _openUpstream(
-          isAndroidClient
-              ? job.upstreamUri
-              : _buildRangeUri(job.upstreamUri, 0, endByte),
-          job.headers,
-          rangeHeader: isAndroidClient ? 'bytes=0-$endByte' : null,
-        );
-      }
 
       if (res != null) {
         final ct = res.headers.value(HttpHeaders.contentTypeHeader);
         if (ct != null && ct.isNotEmpty) job.contentType = ct;
-        if (job.totalLength == null && res.contentLength > 0) {
+        if (res.contentLength > 0) {
           job.totalLength = res.contentLength;
         }
         await for (final chunk in res) {
@@ -345,6 +333,9 @@ class LocalStreamProxy {
           job.notify();
         }
       } else {
+        final endByte = (job.totalLength != null && job.totalLength! > 0)
+            ? job.totalLength! - 1
+            : null;
         const chunkStep = 512 * 1024;
         int cursor = 0;
         while (true) {
@@ -356,7 +347,10 @@ class LocalStreamProxy {
             job.headers,
             rangeHeader: 'bytes=$cursor-$targetEnd',
           );
-          if (chunkRes == null) break;
+          if (chunkRes == null) {
+            job.hasError = true;
+            break;
+          }
           final ct = chunkRes.headers.value(HttpHeaders.contentTypeHeader);
           if (ct != null && ct.isNotEmpty) job.contentType = ct;
           int got = 0;
@@ -377,7 +371,14 @@ class LocalStreamProxy {
       await raf.close();
       raf = null;
 
-      if (job.bytesWritten > 4096) {
+      // Strict completeness check: NEVER promote a truncated/1-minute stream into the local cache!
+      final isComplete = isDownloadComplete(
+        bytesWritten: job.bytesWritten,
+        expectedLength: job.totalLength,
+        hadError: job.hasError,
+      );
+
+      if (isComplete) {
         job.totalLength = job.bytesWritten;
         if (await job.finalFile.exists()) {
           await job.finalFile.delete();
@@ -390,6 +391,9 @@ class LocalStreamProxy {
         }
       } else {
         job.hasError = true;
+        try {
+          if (await job.partFile.exists()) await job.partFile.delete();
+        } catch (_) {}
         job.notify();
       }
     } catch (_) {
@@ -402,6 +406,20 @@ class LocalStreamProxy {
       job.closeNotifier();
       _activeDownloads.remove(job.videoId);
     }
+  }
+
+  /// Validates whether a downloaded audio file is genuinely complete (not a 1-minute truncated clip).
+  static bool isDownloadComplete({
+    required int bytesWritten,
+    required int? expectedLength,
+    required bool hadError,
+  }) {
+    if (hadError || bytesWritten < 32768) return false;
+    if (expectedLength != null && expectedLength > 0) {
+      // Allow tiny rounding variance, reject anything < 98% of expected Content-Length
+      return bytesWritten >= (expectedLength * 0.98).floor();
+    }
+    return true;
   }
 
   Future<HttpClientResponse?> _openUpstream(
@@ -426,15 +444,6 @@ class LocalStreamProxy {
     } catch (_) {
       return null;
     }
-  }
-
-  Uri _buildRangeUri(Uri uri, int start, int end) {
-    return uri.replace(
-      queryParameters: {
-        ...uri.queryParameters,
-        'range': '$start-$end',
-      },
-    );
   }
 
   Future<void> _handleRequest(HttpRequest req) async {
