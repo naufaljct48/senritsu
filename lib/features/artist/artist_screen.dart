@@ -11,6 +11,7 @@ import '../../data/models/track.dart';
 import '../../state/player_controller.dart';
 import '../../state/providers.dart';
 import '../album/album_screen.dart';
+import '../player/mini_player.dart';
 
 class ArtistScreen extends ConsumerStatefulWidget {
   final String artistName;
@@ -65,7 +66,9 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
 
     return Scaffold(
       backgroundColor: c.baseBg,
-      body: CustomScrollView(
+      body: Stack(
+        children: [
+          CustomScrollView(
         slivers: [
           SliverAppBar(
             expandedHeight: 270,
@@ -317,8 +320,19 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                 },
               ),
             ),
-            const SliverToBoxAdapter(child: SizedBox(height: 60)),
+            const SliverToBoxAdapter(child: SizedBox(height: 112)),
           ],
+        ],
+      ),
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: MiniPlayer(),
+            ),
+          ),
         ],
       ),
     );

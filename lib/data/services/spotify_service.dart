@@ -1,5 +1,11 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import 'innertube_service.dart';
@@ -75,9 +81,22 @@ class SpotifyService {
   }
 
   /// Exchanges an `sp_dc` cookie for a Spotify Web Player access token.
-  /// Falls back cleanly to any valid WebView-captured token if `/get_access_token` requires TOTP.
+  ///
+  /// Uses a 2-tier strategy:
+  /// 1. Returns valid cached/captured token immediately.
+  /// 2. Injects `sp_dc` into a silent headless `open.spotify.com` WebView so Spotify's own
+  ///    web player JS computes the latest TOTP and mints a genuine Bearer accessToken
+  ///    (100% immune to Spotify's 2025/2026 `/get_access_token` 403 / `/api/token` 400 TOTP wall).
   Future<String?> refreshWebToken(String spDcCookie) async {
     if (hasValidToken) return _cachedAccessToken;
+
+    // Tier 1 (Mobile): Silent headless WebView using Spotify's own TOTP & web player JS
+    final webViewToken = await _mintTokenViaHeadlessWebView(spDcCookie.trim());
+    if (webViewToken != null) {
+      return webViewToken;
+    }
+
+    // Tier 2 (Fallback for non-WebView environments): legacy endpoint
     try {
       final res = await _dio.get<Map<String, dynamic>>(
         'https://open.spotify.com/get_access_token?reason=transport&productType=web_player',
@@ -98,6 +117,137 @@ class SpotifyService {
       }
     } catch (_) {}
     return null;
+  }
+
+  Future<String?> _mintTokenViaHeadlessWebView(String spDc) async {
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) {
+      return null;
+    }
+
+    final completer = Completer<String?>();
+    HeadlessInAppWebView? headless;
+    Timer? timer;
+
+    void finish(String? token, int? expiryMs) {
+      if (completer.isCompleted) return;
+      timer?.cancel();
+      if (token != null && token.length > 30) {
+        setCapturedToken(token, expiryMs: expiryMs);
+        completer.complete(token);
+      } else {
+        completer.complete(null);
+      }
+      Future<void>.microtask(() async {
+        try {
+          await headless?.webViewController?.loadUrl(
+            urlRequest: URLRequest(url: WebUri('about:blank')),
+          );
+          await headless?.dispose();
+        } catch (_) {}
+      });
+    }
+
+    const hookJs = r'''
+      (function() {
+        if (window.__senritsuSpBgHook) return;
+        window.__senritsuSpBgHook = true;
+        function emit(tok, exp) {
+          try {
+            if (!tok || tok.length < 30) return;
+            if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+              window.flutter_inappwebview.callHandler(
+                'spBgTok',
+                JSON.stringify({ token: tok, expiryMs: exp || (Date.now() + 3300000) })
+              );
+            }
+          } catch (e) {}
+        }
+        var origFetch = window.fetch;
+        if (origFetch) {
+          window.fetch = function(input, init) {
+            try {
+              var u = (typeof input === 'string') ? input : (input && input.url) || '';
+              if (u.indexOf('spotify.com') !== -1 && init && init.headers) {
+                var a = (typeof init.headers.get === 'function')
+                  ? (init.headers.get('authorization') || init.headers.get('Authorization'))
+                  : (init.headers['authorization'] || init.headers['Authorization']);
+                if (a && a.indexOf('Bearer ') === 0) emit(a.substring(7).trim(), Date.now() + 3300000);
+              }
+            } catch (e) {}
+            var p = origFetch.apply(this, arguments);
+            try {
+              var ru = (typeof input === 'string') ? input : (input && input.url) || '';
+              if (ru.indexOf('/api/token') !== -1 || ru.indexOf('/get_access_token') !== -1) {
+                p.then(function(r) {
+                  r.clone().json().then(function(d) {
+                    if (d && d.accessToken && !d.isAnonymous) {
+                      emit(d.accessToken, d.accessTokenExpirationTimestampMs);
+                    }
+                  }).catch(function(){});
+                }).catch(function(){});
+              }
+            } catch (e) {}
+            return p;
+          };
+        }
+      })();
+    ''';
+
+    try {
+      final cm = CookieManager.instance();
+      await cm.setCookie(
+        url: WebUri('https://open.spotify.com'),
+        name: 'sp_dc',
+        value: spDc,
+        domain: '.spotify.com',
+        path: '/',
+        isSecure: true,
+        isHttpOnly: true,
+      );
+
+      final ua = Platform.isIOS
+          ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1'
+          : 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+      headless = HeadlessInAppWebView(
+        initialSize: const Size(4, 4),
+        initialUrlRequest: URLRequest(url: WebUri('https://open.spotify.com/')),
+        initialSettings: InAppWebViewSettings(
+          javaScriptEnabled: true,
+          domStorageEnabled: true,
+          thirdPartyCookiesEnabled: true,
+          sharedCookiesEnabled: true,
+          userAgent: ua,
+        ),
+        initialUserScripts: UnmodifiableListView<UserScript>([
+          UserScript(
+            source: hookJs,
+            injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+          ),
+        ]),
+        onWebViewCreated: (controller) {
+          controller.addJavaScriptHandler(
+            handlerName: 'spBgTok',
+            callback: (args) {
+              if (args.isEmpty || completer.isCompleted) return;
+              try {
+                final d = jsonDecode(args.first.toString()) as Map<String, dynamic>;
+                finish(d['token'] as String?, d['expiryMs'] as int?);
+              } catch (_) {}
+            },
+          );
+        },
+      );
+
+      timer = Timer(const Duration(seconds: 10), () => finish(null, null));
+      await headless.run();
+      return await completer.future;
+    } catch (_) {
+      finish(null, null);
+      return null;
+    }
   }
 
   Future<String?> _ensureToken(String? spDc) async {

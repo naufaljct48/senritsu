@@ -112,7 +112,6 @@ class _MainShellState extends ConsumerState<_MainShell> {
   Widget build(BuildContext context) {
     final themeSettings = ref.watch(themeControllerProvider);
     final player = ref.watch(playerControllerProvider);
-    final c = context.senritsu;
     final isDark = context.isDarkTheme;
 
     final bgColors = themeSettings.backgroundStyle == BackgroundStyle.albumFluid
@@ -135,83 +134,74 @@ class _MainShellState extends ConsumerState<_MainShell> {
           _ => const SettingsScreen(key: ValueKey('tab_settings')),
         };
 
-    return Scaffold(
-      extendBody: true,
-      backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          FluidBackground(
-            colors: bgColors,
-            style: themeSettings.backgroundStyle,
-            customPhotoPath: themeSettings.customPhotoPath,
-            blurSigma: themeSettings.backgroundBlur,
-            dimOpacity: themeSettings.backgroundDim,
-            child: Stack(
-              children: [
-                // Smooth directional slide + fade transition between bottom nav tabs
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 280),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, animation) {
-                    final offsetTween = Tween<Offset>(
-                      begin: Offset(movingForward ? 0.045 : -0.045, 0),
-                      end: Offset.zero,
-                    );
-                    return FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(
-                        position: offsetTween.animate(animation),
-                        child: child,
-                      ),
-                    );
-                  },
-                  child: currentScreen(),
-                ),
-                // Top status-bar fade scrim
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 0,
-                  height: MediaQuery.of(context).padding.top + 14,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            c.baseBg.withValues(alpha: 0.92),
-                            c.baseBg.withValues(alpha: 0.0),
-                          ],
+    final overlayStyle = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      systemNavigationBarIconBrightness:
+          isDark ? Brightness.light : Brightness.dark,
+    );
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: Scaffold(
+        extendBody: true,
+        extendBodyBehindAppBar: true,
+        backgroundColor: bgColors.first,
+        body: Stack(
+          children: [
+            FluidBackground(
+              colors: bgColors,
+              style: themeSettings.backgroundStyle,
+              customPhotoPath: themeSettings.customPhotoPath,
+              blurSigma: themeSettings.backgroundBlur,
+              dimOpacity: themeSettings.backgroundDim,
+              child: Stack(
+                children: [
+                  // Smooth directional slide + fade transition between bottom nav tabs
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 280),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, animation) {
+                      final offsetTween = Tween<Offset>(
+                        begin: Offset(movingForward ? 0.045 : -0.045, 0),
+                        end: Offset.zero,
+                      );
+                      return FadeTransition(
+                        opacity: animation,
+                        child: SlideTransition(
+                          position: offsetTween.animate(animation),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: currentScreen(),
+                  ),
+                  // Bottom dock subtle fade scrim matching active FluidBackground palette (zero seam!)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: player.currentTrack != null ? 185 : 112,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              bgColors.last.withValues(alpha: 0.0),
+                              bgColors.last.withValues(alpha: 0.72),
+                              bgColors.last.withValues(alpha: 0.94),
+                            ],
+                            stops: const [0.0, 0.52, 1.0],
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-                // Bottom dock fade scrim
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  height: player.currentTrack != null ? 195 : 120,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            c.baseBg.withValues(alpha: 0.0),
-                            c.baseBg.withValues(alpha: 0.88),
-                            c.baseBg,
-                          ],
-                          stops: const [0.0, 0.45, 0.80],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
                 Positioned(
                   left: 0,
                   right: 0,
@@ -238,6 +228,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
               onFinished: () => setState(() => _showSplash = false),
             ),
         ],
+      ),
       ),
     );
   }

@@ -11,6 +11,7 @@ import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../auth/account_login_webview.dart';
+import '../player/mini_player.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -555,8 +556,17 @@ class _TrackCollectionScreen extends ConsumerWidget {
     final downloadedCount = tracks.where((t) => dl.isDownloaded(t)).length;
     final anyDownloading = tracks.any((t) => dl.isDownloading(t));
 
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
+
     return Scaffold(
+      backgroundColor: c.baseBg,
       appBar: AppBar(
+        backgroundColor: c.baseBg,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        elevation: 0,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -631,37 +641,59 @@ class _TrackCollectionScreen extends ConsumerWidget {
             ),
         ],
       ),
-      body: tracks.isEmpty
-          ? Center(
-              child: Text(
-                'Belum ada lagu di sini.',
-                style: AppTheme.bodyFont(color: c.inkSecondary),
-              ),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
-              itemCount: tracks.length,
-              separatorBuilder: (_, _) => Divider(
-                height: 1,
-                indent: 69,
-                color: c.cardBorder.withValues(alpha: 0.5),
-              ),
-              itemBuilder: (context, index) {
-                final track = tracks[index];
-                return TrackListTile(
-                  track: track,
-                  onTap: () => ref
-                      .read(playerControllerProvider.notifier)
-                      .playTrack(track, contextQueue: tracks),
-                  trailingOverride: onRemoveTrack != null
-                      ? IconButton(
-                          icon: Icon(ReiconIcons.x, size: 17, color: c.inkMuted),
-                          onPressed: () => onRemoveTrack!(track.id),
-                        )
-                      : null,
-                );
-              },
+      body: Stack(
+        children: [
+          tracks.isEmpty
+              ? Center(
+                  child: Text(
+                    'Belum ada lagu di sini.',
+                    style: AppTheme.bodyFont(color: c.inkSecondary),
+                  ),
+                )
+              : ListView.separated(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    8,
+                    20,
+                    hasTrack ? 112 : 40,
+                  ),
+                  itemCount: tracks.length,
+                  separatorBuilder: (_, _) => Divider(
+                    height: 1,
+                    indent: 69,
+                    color: c.cardBorder.withValues(alpha: 0.5),
+                  ),
+                  itemBuilder: (context, index) {
+                    final track = tracks[index];
+                    return TrackListTile(
+                      track: track,
+                      onTap: () => ref
+                          .read(playerControllerProvider.notifier)
+                          .playTrack(track, contextQueue: tracks),
+                      trailingOverride: onRemoveTrack != null
+                          ? IconButton(
+                              icon: Icon(
+                                ReiconIcons.x,
+                                size: 17,
+                                color: c.inkMuted,
+                              ),
+                              onPressed: () => onRemoveTrack!(track.id),
+                            )
+                          : null,
+                    );
+                  },
+                ),
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: MiniPlayer(),
             ),
+          ),
+        ],
+      ),
     );
   }
 }

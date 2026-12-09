@@ -11,6 +11,7 @@ import '../../state/player_controller.dart';
 import '../../state/providers.dart';
 import '../../state/romanization_controller.dart';
 import '../artist/artist_screen.dart';
+import '../player/mini_player.dart';
 
 class AlbumScreen extends ConsumerStatefulWidget {
   final String albumTitle;
@@ -87,6 +88,10 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
     return Scaffold(
       backgroundColor: c.baseBg,
       appBar: AppBar(
+        backgroundColor: c.baseBg,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        elevation: 0,
         leading: IconButton(
           icon: Icon(ReiconIcons.chevronLeft, color: c.inkPrimary),
           onPressed: () => Navigator.of(context).maybePop(),
@@ -96,7 +101,9 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
           style: AppTheme.displayFont(fontSize: 18, color: c.inkPrimary),
         ),
       ),
-      body: CustomScrollView(
+      body: Stack(
+        children: [
+          CustomScrollView(
         slivers: [
           // Glassmorphic Album Header Card (inspired by attachment 2 right phone)
           SliverPadding(
@@ -325,7 +332,18 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
               ),
             ),
 
-          const SliverToBoxAdapter(child: SizedBox(height: 60)),
+          const SliverToBoxAdapter(child: SizedBox(height: 112)),
+        ],
+      ),
+          const Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: MiniPlayer(),
+            ),
+          ),
         ],
       ),
     );
