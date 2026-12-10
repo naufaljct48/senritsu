@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/app_log.dart';
 import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
@@ -216,12 +217,19 @@ class DownloadController extends StateNotifier<DownloadState> {
         await _ref.read(libraryControllerProvider.notifier).withVideoId(track);
 
     final vid = resolved.videoId;
-    if (vid == null) return false;
+    if (vid == null) {
+      logEvent(
+        'download',
+        'failed id=${track.id} title="${track.title}" reason=noVideoId',
+      );
+      return false;
+    }
 
     final key = downloadKey(vid);
     if (state.downloadedKeys.contains(key)) return true;
     if (state.downloadingKeys.contains(key)) return false;
 
+    logEvent('download', 'start vid=$vid title="${resolved.title}"');
     state = state.copyWith(
       downloadingKeys: {...state.downloadingKeys, key},
     );
@@ -233,13 +241,23 @@ class DownloadController extends StateNotifier<DownloadState> {
         pipedInstances: lib.pipedInstances,
         lowQuality: false,
       );
-      if (stream == null) return false;
+      if (stream == null) {
+        logEvent('download', 'failed vid=$vid reason=noStream');
+        return false;
+      }
 
       final ok = await _audioHandler.downloadTrackOffline(
         videoId: vid,
         upstreamUrl: stream.url,
         headers: stream.headers,
       );
+      if (ok) {
+        logEvent('download', 'success vid=$vid title="${resolved.title}"');
+      } else {
+        final reason =
+            _audioHandler.streamFailureFor(vid)?.name ?? 'downloadError';
+        logEvent('download', 'failed vid=$vid reason=$reason');
+      }
       await _serial(() async {
         if (ok) {
           await _ensureIndex();
@@ -257,6 +275,9 @@ class DownloadController extends StateNotifier<DownloadState> {
         );
       }
       return ok;
+    } catch (e) {
+      logEvent('download', 'failed vid=$vid err=${sanitizeLogError(e)}');
+      rethrow;
     } finally {
       if (mounted) {
         final next = Set<String>.from(state.downloadingKeys)..remove(key);
@@ -290,6 +311,7 @@ class DownloadController extends StateNotifier<DownloadState> {
         _index = _index.where((t) => _entryKey(t) != key).toList();
         await _storage.saveDownloadedTracks(_index);
         await _refreshNow();
+        logEvent('download', 'removed vid=$videoId');
       });
 
   Future<void> clearAllDownloads() => _serial(() async {
@@ -298,6 +320,7 @@ class DownloadController extends StateNotifier<DownloadState> {
         _index = const [];
         await _storage.saveDownloadedTracks(_index);
         await _refreshNow();
+        logEvent('download', 'clearedAll');
       });
 }
 

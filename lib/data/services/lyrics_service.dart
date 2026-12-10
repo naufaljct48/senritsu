@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
 import '../models/lyric_line.dart';
 import '../models/track.dart';
@@ -39,10 +40,23 @@ class LyricsService {
 
   Future<LyricsResult> fetchLyrics(Track track) async {
     final cached = _cache[track.id];
-    if (cached != null) return cached;
+    if (cached != null) {
+      logEvent(
+        'lyrics',
+        'fetch id=${track.id} source=memory found=${!cached.isEmpty}',
+      );
+      return cached;
+    }
 
     final fromDisk = await _readDisk(track.id);
-    if (fromDisk != null) return _cache[track.id] = fromDisk;
+    if (fromDisk != null) {
+      logEvent(
+        'lyrics',
+        'fetch id=${track.id} source=disk found=true '
+            'synced=${fromDisk.synced.length}',
+      );
+      return _cache[track.id] = fromDisk;
+    }
 
     final cleanTitle = _cleanTitle(track.title);
     final cleanArtist = track.artist.split(',').first.trim();
@@ -65,12 +79,21 @@ class LyricsService {
     if (result != null && !result.isEmpty) {
       _cache[track.id] = result;
       await _writeDisk(track.id, result);
+      logEvent(
+        'lyrics',
+        'fetch id=${track.id} source=network found=true '
+            'synced=${result.synced.length}',
+      );
       return result;
     }
     const empty = LyricsResult(synced: [], provider: 'none');
     // Only remember "no lyrics" when LRCLIB actually said so; a request that
     // never got a response (offline, timeout, DNS) is retried on the next call.
     if (answered) _cache[track.id] = empty;
+    logEvent(
+      'lyrics',
+      'fetch id=${track.id} source=network found=false answered=$answered',
+    );
     return empty;
   }
 

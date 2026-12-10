@@ -440,14 +440,19 @@ Future<void> showTrackOptionsSheet(
   final lib = ref.read(libraryControllerProvider);
   final isLiked = lib.isLiked(track.id);
 
+  // isScrollControlled: the default sheet is capped at 9/16 of the screen,
+  // which clips the last options on a phone. Sized to its content instead,
+  // and scrollable if even that does not fit.
   await showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: c.pillBg,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
     builder: (ctx) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -632,12 +637,14 @@ Future<void> showAddToPlaylistSheet(
 
   await showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
     backgroundColor: c.pillBg,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
     ),
     builder: (ctx) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,

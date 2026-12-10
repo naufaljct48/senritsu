@@ -21,9 +21,28 @@ String? knownVideoId(
   return track.videoId ?? matches[track.id];
 }
 
+const searchHistoryLimit = 20;
+
+/// [entry] moved or added to the front. [dropQuery] also removes that query's
+/// entry, so a search that led to a played track leaves only the track.
+List<SearchHistoryEntry> pushSearchHistory(
+  List<SearchHistoryEntry> history,
+  SearchHistoryEntry entry, {
+  String? dropQuery,
+}) {
+  final drop = {
+    entry.key,
+    if (dropQuery != null) QueryHistoryEntry.keyFor(dropQuery),
+  };
+  return [entry, ...history.where((e) => !drop.contains(e.key))]
+      .take(searchHistoryLimit)
+      .toList();
+}
+
 class LibraryState {
   final List<Track> likedTracks;
   final List<Track> recentTracks;
+  final List<SearchHistoryEntry> searchHistory;
   final List<UserPlaylist> playlists;
   final Map<String, String> videoOverrides;
   final Map<String, String> videoMatches;
@@ -39,6 +58,7 @@ class LibraryState {
   const LibraryState({
     this.likedTracks = const [],
     this.recentTracks = const [],
+    this.searchHistory = const [],
     this.playlists = const [],
     this.videoOverrides = const {},
     this.videoMatches = const {},
@@ -63,6 +83,7 @@ class LibraryState {
   LibraryState copyWith({
     List<Track>? likedTracks,
     List<Track>? recentTracks,
+    List<SearchHistoryEntry>? searchHistory,
     List<UserPlaylist>? playlists,
     Map<String, String>? videoOverrides,
     Map<String, String>? videoMatches,
@@ -81,6 +102,7 @@ class LibraryState {
     return LibraryState(
       likedTracks: likedTracks ?? this.likedTracks,
       recentTracks: recentTracks ?? this.recentTracks,
+      searchHistory: searchHistory ?? this.searchHistory,
       playlists: playlists ?? this.playlists,
       videoOverrides: videoOverrides ?? this.videoOverrides,
       videoMatches: videoMatches ?? this.videoMatches,
@@ -114,6 +136,7 @@ class LibraryController extends StateNotifier<LibraryState> {
   Future<void> _hydrate() async {
     final liked = await _storage.getLikedTracks();
     final recent = await _storage.getRecentTracks();
+    final searchHistory = await _storage.getSearchHistory();
     final playlists = await _storage.getPlaylists();
     final overrides = await _storage.getVideoOverrides();
     final matches = await _storage.getVideoMatches();
@@ -134,6 +157,7 @@ class LibraryController extends StateNotifier<LibraryState> {
     state = state.copyWith(
       likedTracks: liked,
       recentTracks: recent,
+      searchHistory: searchHistory,
       playlists: playlists,
       videoOverrides: overrides,
       videoMatches: {...matches, ...state.videoMatches},
@@ -181,6 +205,32 @@ class LibraryController extends StateNotifier<LibraryState> {
     final updated = [track, ...filtered].take(30).toList();
     state = state.copyWith(recentTracks: updated);
     await _storage.saveRecentTracks(updated);
+  }
+
+  Future<void> recordSearchQuery(String query) {
+    if (query.trim().isEmpty) return Future.value();
+    return _setSearchHistory(
+      pushSearchHistory(state.searchHistory, QueryHistoryEntry(query)),
+    );
+  }
+
+  /// [fromQuery] is the search whose results [track] was picked from.
+  Future<void> recordSearchPick(Track track, {String? fromQuery}) =>
+      _setSearchHistory(pushSearchHistory(
+        state.searchHistory,
+        TrackHistoryEntry(track),
+        dropQuery: fromQuery,
+      ));
+
+  Future<void> removeSearchHistoryEntry(String key) => _setSearchHistory(
+        state.searchHistory.where((e) => e.key != key).toList(),
+      );
+
+  Future<void> clearSearchHistory() => _setSearchHistory(const []);
+
+  Future<void> _setSearchHistory(List<SearchHistoryEntry> updated) async {
+    state = state.copyWith(searchHistory: updated);
+    await _storage.saveSearchHistory(updated);
   }
 
   Future<UserPlaylist> createPlaylist(String name) async {

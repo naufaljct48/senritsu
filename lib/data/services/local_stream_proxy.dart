@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
+import '../../core/app_log.dart';
+
+/// Why the proxy could not serve a track, as far as it knows.
+enum StreamFailure { expired, refused, noConnection, timedOut, fileMissing }
 
 class _DownloadJob {
   final String videoId;
@@ -15,6 +20,7 @@ class _DownloadJob {
   int bytesWritten = 0;
   bool isCompleted = false;
   bool hasError = false;
+  StreamFailure? failure;
   final StreamController<void> _progress = StreamController<void>.broadcast();
 
   _DownloadJob({
@@ -44,7 +50,8 @@ class _ProxiedTarget {
   /// Saver-quality target: may be served from, and downloads into, the
   /// `.lo.audio` cache file.
   final bool lowQuality;
-  final Uri upstreamUri;
+  /// Null for a cached-only target: it is served from local files only.
+  final Uri? upstreamUri;
   final Map<String, String> headers;
   int? totalLength;
   String contentType;
@@ -52,7 +59,7 @@ class _ProxiedTarget {
   _ProxiedTarget({
     required this.videoId,
     this.lowQuality = false,
-    required this.upstreamUri,
+    this.upstreamUri,
     required this.headers,
     this.totalLength,
     this.contentType = 'audio/mp4',
@@ -72,33 +79,116 @@ class LocalStreamProxy {
   int _maxCacheBytes = 500 * 1024 * 1024; // Default 500 MB LRU cap
 
   HttpServer? _server;
+  int? _port;
+  Future<void>? _starting;
   Directory? _cacheDir;
   Directory? _downloadsDir;
 
   /// Directories default to path_provider's; tests pass their own.
-  LocalStreamProxy({Directory? cacheDir, Directory? downloadsDir})
-      : _cacheDir = cacheDir,
-        _downloadsDir = downloadsDir;
+  /// [idleTimeout]: upstream stall limit; no response headers / no body bytes
+  /// for this long fails the download job.
+  LocalStreamProxy({
+    Directory? cacheDir,
+    Directory? downloadsDir,
+    Duration idleTimeout = const Duration(seconds: 30),
+  })  : _cacheDir = cacheDir,
+        _downloadsDir = downloadsDir,
+        _idleTimeout = idleTimeout;
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 12);
-  /// Upstream stall limit: no response headers / no body bytes for this long
-  /// fails the download job.
-  static const _idleTimeout = Duration(seconds: 30);
+  final Duration _idleTimeout;
+  static const _selfCheckTimeout = Duration(seconds: 1);
   final Map<String, _ProxiedTarget> _targets = {};
   final Map<String, _DownloadJob> _activeDownloads = {};
+  final Map<String, StreamFailure> _failures = {};
   int _counter = 0;
+
+  /// A stream request for this videoId got an error response, or its response
+  /// was cut short because the download failed.
+  void Function(String videoId)? onRequestFailed;
+
+  /// Why the last stream of [videoId] failed; cleared when it is registered
+  /// again or downloads completely.
+  StreamFailure? failureFor(String videoId) => _failures[videoId];
+
+  static final Map<String, String> _lastLocalBuckets = {};
+
+  /// Storage bucket matched by the most recent cached-only registration for [videoId].
+  static String? lastLocalBucket(String videoId) => _lastLocalBuckets[videoId];
+
+  String _bucketOf(File file) {
+    if (_downloadsDir != null && file.parent.path == _downloadsDir!.path) {
+      return 'download';
+    }
+    return file.path.endsWith('.lo.audio') ? 'saver cache' : 'cache';
+  }
 
   void setMaxCacheMb(int mb) {
     _maxCacheBytes = mb.clamp(100, 4096) * 1024 * 1024;
     unawaited(_enforceLruLimit());
   }
 
-  Future<void> ensureStarted() async {
+  /// Binds the loopback server, or rebinds it when it no longer answers: iOS
+  /// may reclaim a suspended app's listening socket, leaving it deaf after the
+  /// app resumes (Apple TN2277). Call before mpv (re)connects.
+  Future<void> ensureStarted() =>
+      _starting ??= _ensureServing().whenComplete(() => _starting = null);
+
+  Future<void> _ensureServing() async {
     _cacheDir ??= await _initCacheDir();
     _downloadsDir ??= await _initDownloadsDir();
-    if (_server != null) return;
-    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _server!.listen(_handleRequest);
+    final port = _port;
+    if (_server != null && port != null && await _answers(port)) return;
+
+    final isRebind = _server != null || port != null;
+    final old = _server;
+    _server = null;
+    try {
+      await old?.close().timeout(_selfCheckTimeout);
+    } catch (_) {}
+    HttpServer? server;
+    if (port != null) {
+      // The same port keeps the URL mpv holds for the open track valid.
+      try {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+      } catch (_) {}
+    }
+    server ??= await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen(_handleRequest, onError: (Object _) {});
+    _server = server;
+    _port = server.port;
+    if (isRebind) {
+      logEvent(
+        'proxy',
+        'rebind reason=selfCheckFailed prevPort=${port ?? 'none'} port=${server.port}',
+      );
+    } else {
+      logEvent('proxy', 'bind port=${server.port}');
+    }
+  }
+
+  Future<bool> _answers(int port) async {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: _selfCheckTimeout,
+      );
+      socket.write('GET /ping HTTP/1.0\r\n\r\n');
+      return (await socket.first.timeout(_selfCheckTimeout)).isNotEmpty;
+    } catch (_) {
+      return false;
+    } finally {
+      socket?.destroy();
+    }
+  }
+
+  String _url(String key) => 'http://127.0.0.1:$_port/stream/$key';
+
+  @visibleForTesting
+  Future<void> debugCloseServerSocket() async {
+    await _server?.close(force: true);
   }
 
   Future<Directory> _initCacheDir() async {
@@ -224,19 +314,31 @@ class LocalStreamProxy {
     );
     if (existing == null) return null;
 
+    _failures.remove(videoId);
     final key = 'c${++_counter}';
+    final len = await existing.length();
+    final bucket = _bucketOf(existing);
+    if (_lastLocalBuckets.length >= 16) {
+      _lastLocalBuckets.remove(_lastLocalBuckets.keys.first);
+    }
+    _lastLocalBuckets[videoId] = bucket;
     _targets[key] = _ProxiedTarget(
       videoId: videoId,
       lowQuality: allowLowQuality,
-      upstreamUri: Uri.parse('http://localhost/cached'),
       headers: const {},
-      totalLength: await existing.length(),
+      totalLength: len,
+    );
+    logEvent(
+      'proxy',
+      'register key=$key port=$_port vid=$videoId mode=cached-only '
+          'quality=${allowLowQuality ? 'saver' : 'normal'} '
+          'bucket=$bucket bytes=$len',
     );
     // Touch mtime if it's in the temporary stream cache (LRU)
     if (existing.path.startsWith(_cacheDir!.path)) {
       unawaited(existing.setLastModified(DateTime.now()).catchError((_) => existing));
     }
-    return 'http://127.0.0.1:${_server!.port}/stream/$key';
+    return _url(key);
   }
 
   /// Registers a track for playback and kicks off progressive caching immediately.
@@ -249,6 +351,7 @@ class LocalStreamProxy {
     bool lowQuality = false,
   }) async {
     await ensureStarted();
+    _failures.remove(videoId);
     final key = 's${++_counter}';
     if (_targets.length > 24) {
       _targets.remove(_targets.keys.first);
@@ -273,15 +376,28 @@ class LocalStreamProxy {
       allowLowQuality: lowQuality,
     );
     if (existing != null) {
-      target.totalLength = await existing.length();
+      final len = await existing.length();
+      target.totalLength = len;
+      logEvent(
+        'proxy',
+        'register key=$key port=$_port vid=$videoId mode=stream '
+            'quality=${lowQuality ? 'saver' : 'normal'} '
+            'existing=${_bucketOf(existing)} bytes=$len',
+      );
       if (existing.path.startsWith(_cacheDir!.path)) {
         unawaited(existing.setLastModified(DateTime.now()).catchError((_) => existing));
       }
     } else {
+      logEvent(
+        'proxy',
+        'register key=$key port=$_port vid=$videoId mode=stream '
+            'quality=${lowQuality ? 'saver' : 'normal'} '
+            '${describeStreamUri(uri)}',
+      );
       _startBackgroundDownload(target, permanent: false);
     }
 
-    return 'http://127.0.0.1:${_server!.port}/stream/$key';
+    return _url(key);
   }
 
   /// Downloads a track into Permanent Offline Storage (`Documents/senritsu_downloads/`).
@@ -330,6 +446,8 @@ class LocalStreamProxy {
   }
 
   void _startBackgroundDownload(_ProxiedTarget target, {required bool permanent}) {
+    final upstream = target.upstreamUri;
+    if (upstream == null) return;
     final low = target.lowQuality && !permanent;
     final key = _jobKey(target.videoId, low);
     if (_activeDownloads.containsKey(key)) return;
@@ -343,7 +461,7 @@ class LocalStreamProxy {
       finalFile: permanent
           ? _downloadFinalFile(target.videoId)
           : _cacheFinalFile(target.videoId, low: low),
-      upstreamUri: target.upstreamUri,
+      upstreamUri: upstream,
       headers: target.headers,
       totalLength: target.totalLength,
       contentType: target.contentType,
@@ -353,6 +471,14 @@ class LocalStreamProxy {
   }
 
   Future<void> _runDownloadJob(_DownloadJob job, {required bool enforceLru}) async {
+    final sw = Stopwatch()..start();
+    final preferRanged = preferRangedGet(job.upstreamUri);
+    logEvent(
+      'proxy',
+      'job start vid=${job.videoId} mode=${preferRanged ? 'ranged' : 'plain'} '
+          'quality=${job.lowQuality ? 'saver' : 'normal'} '
+          '${describeStreamUri(job.upstreamUri)}',
+    );
     RandomAccessFile? raf;
     try {
       if (await job.partFile.exists()) {
@@ -364,18 +490,11 @@ class LocalStreamProxy {
       // YouTube throttles an un-ranged GET of an audio-only (adaptive) stream
       // to about playback speed; `Range: bytes=0-` gets the same bytes at full
       // speed. Other URLs keep the plain GET first.
-      final ranges = preferRangedGet(job.upstreamUri)
+      final ranges = preferRanged
           ? const ['bytes=0-', null]
           : const [null, 'bytes=0-'];
-      final res = await _openUpstream(
-        job.upstreamUri,
-        job.headers,
-        rangeHeader: ranges[0],
-      ) ?? await _openUpstream(
-        job.upstreamUri,
-        job.headers,
-        rangeHeader: ranges[1],
-      );
+      final res = await _openUpstream(job, rangeHeader: ranges[0]) ??
+          await _openUpstream(job, rangeHeader: ranges[1]);
 
       if (res != null) {
         final ct = res.headers.value(HttpHeaders.contentTypeHeader);
@@ -389,6 +508,7 @@ class LocalStreamProxy {
           job.notify();
         }
       } else {
+        logEvent('proxy', 'job chunked-fallback vid=${job.videoId}');
         final endByte = (job.totalLength != null && job.totalLength! > 0)
             ? job.totalLength! - 1
             : null;
@@ -399,12 +519,11 @@ class LocalStreamProxy {
               ? (cursor + chunkStep - 1).clamp(cursor, endByte)
               : (cursor + chunkStep - 1);
           final chunkRes = await _openUpstream(
-            job.upstreamUri,
-            job.headers,
+            job,
             rangeHeader: 'bytes=$cursor-$targetEnd',
           );
           if (chunkRes == null) {
-            job.hasError = true;
+            _markFailed(job);
             break;
           }
           final ct = chunkRes.headers.value(HttpHeaders.contentTypeHeader);
@@ -440,8 +559,14 @@ class LocalStreamProxy {
           await job.finalFile.delete();
         }
         await job.partFile.rename(job.finalFile.path);
+        _failures.remove(job.videoId);
         job.isCompleted = true;
         job.notify();
+        logEvent(
+          'proxy',
+          'job done vid=${job.videoId} bytes=${job.bytesWritten} '
+              'secs=${(sw.elapsedMilliseconds / 1000).toStringAsFixed(2)}',
+        );
         if (!job.lowQuality && _cacheDir != null) {
           final low = _cacheFinalFile(job.videoId, low: true);
           if (await low.exists()) {
@@ -454,15 +579,28 @@ class LocalStreamProxy {
           unawaited(_enforceLruLimit());
         }
       } else {
-        job.hasError = true;
+        _markFailed(job);
+        logEvent(
+          'proxy',
+          'job failed vid=${job.videoId} bytes=${job.bytesWritten} '
+              'expected=${job.totalLength ?? -1} '
+              'secs=${(sw.elapsedMilliseconds / 1000).toStringAsFixed(2)} '
+              'reason=${job.failure?.name ?? 'incomplete'}',
+        );
         try {
           if (await job.partFile.exists()) await job.partFile.delete();
         } catch (_) {}
-        job.notify();
       }
-    } catch (_) {
-      job.hasError = true;
-      job.notify();
+    } catch (e) {
+      job.failure = _failureOf(e) ?? job.failure;
+      _markFailed(job);
+      logEvent(
+        'proxy',
+        'job failed vid=${job.videoId} bytes=${job.bytesWritten} '
+            'secs=${(sw.elapsedMilliseconds / 1000).toStringAsFixed(2)} '
+            'reason=${job.failure?.name ?? 'unknown'} '
+            'err=${sanitizeLogError(e)}',
+      );
     } finally {
       try {
         await raf?.close();
@@ -491,16 +629,37 @@ class LocalStreamProxy {
     return true;
   }
 
+  void _markFailed(_DownloadJob job) {
+    job.hasError = true;
+    final reason = job.failure;
+    if (reason != null) _failures[job.videoId] = reason;
+    job.notify();
+  }
+
+  static StreamFailure? _failureOf(Object error) => switch (error) {
+        TimeoutException() => StreamFailure.timedOut,
+        SocketException() || HttpException() || TlsException() =>
+          StreamFailure.noConnection,
+        _ => null,
+      };
+
+  static bool _isExpired(Uri uri) {
+    final expire = int.tryParse(uri.queryParameters['expire'] ?? '');
+    return expire != null &&
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 >= expire;
+  }
+
+  /// Null when the upstream answers non-2xx or the connection fails; the
+  /// reason is left in [_DownloadJob.failure].
   Future<HttpClientResponse?> _openUpstream(
-    Uri uri,
-    Map<String, String> headers, {
+    _DownloadJob job, {
     String? rangeHeader,
   }) async {
     HttpClientRequest? req;
     try {
-      req = await _client.openUrl('GET', uri);
+      req = await _client.openUrl('GET', job.upstreamUri);
       req.followRedirects = true;
-      headers.forEach(req.headers.set);
+      job.headers.forEach(req.headers.set);
       if (rangeHeader != null) {
         req.headers.set(HttpHeaders.rangeHeader, rangeHeader);
       }
@@ -509,85 +668,148 @@ class LocalStreamProxy {
           res.statusCode == HttpStatus.partialContent) {
         return res;
       }
-      await res.drain<void>();
+      await res.drain<void>().catchError((_) {});
+      job.failure = _isExpired(job.upstreamUri)
+          ? StreamFailure.expired
+          : StreamFailure.refused;
+      logEvent(
+        'proxy',
+        'upstream vid=${job.videoId} range=${rangeHeader ?? 'plain'} '
+            'status=${res.statusCode} reason=${job.failure!.name}',
+      );
       return null;
     } on TimeoutException {
       // A stalled upstream fails the job; the Range fallbacks would only stall too.
       req?.abort();
       rethrow;
-    } catch (_) {
+    } catch (e) {
+      job.failure = _failureOf(e) ?? job.failure;
       return null;
     }
   }
 
   Future<void> _handleRequest(HttpRequest req) async {
     final segments = req.uri.pathSegments;
-    if (segments.length != 2 || segments.first != 'stream') {
-      req.response.statusCode = HttpStatus.notFound;
-      await req.response.close();
-      return;
+    final isStream = segments.length == 2 && segments.first == 'stream';
+    final key = isStream ? segments[1] : req.uri.path;
+    final range = req.headers.value(HttpHeaders.rangeHeader) ?? 'none';
+    final target = isStream ? _targets[key] : null;
+    try {
+      if (target == null) {
+        if (req.uri.path != '/ping') {
+          logEvent(
+            'proxy',
+            'req key=$key method=${req.method} range=$range '
+                'status=${HttpStatus.notFound} avail=0 reason=unknownKey',
+          );
+        }
+        req.response.statusCode = HttpStatus.notFound;
+        await req.response.close();
+        return;
+      }
+      await _serveTarget(req, target, key, range);
+    } catch (e) {
+      logEvent(
+        'proxy',
+        'req key=$key method=${req.method} range=$range '
+            'status=${HttpStatus.internalServerError} '
+            'err=${sanitizeLogError(e)}',
+      );
+      // e.g. a cache file deleted between lookup and read; answer rather than
+      // leave mpv waiting for headers.
+      try {
+        req.response.statusCode = HttpStatus.internalServerError;
+        await req.response.close();
+      } catch (_) {}
     }
+  }
 
-    final target = _targets[segments[1]];
-    if (target == null) {
-      req.response.statusCode = HttpStatus.notFound;
-      await req.response.close();
-      return;
-    }
+  Future<void> _failRequest(
+    HttpRequest req,
+    _ProxiedTarget target,
+    int status,
+  ) async {
+    onRequestFailed?.call(target.videoId);
+    req.response.statusCode = status;
+    await req.response.close();
+  }
 
+  Future<void> _serveTarget(
+    HttpRequest req,
+    _ProxiedTarget target,
+    String key,
+    String range,
+  ) async {
     final existing = await _findExistingLocalFile(
       target.videoId,
       allowLowQuality: target.lowQuality,
     );
     if (existing != null) {
-      await _serveCompleteLocalFile(req, existing, target.contentType);
+      await _serveCompleteLocalFile(req, existing, target.contentType, key, range);
       return;
     }
 
     _startBackgroundDownload(target, permanent: false);
     final job = _activeDownloads[_jobKey(target.videoId, target.lowQuality)];
     if (job == null) {
+      // Cached-only target whose file is gone (LRU, cache clear, removed download).
       final afterCheck = await _findExistingLocalFile(
         target.videoId,
         allowLowQuality: target.lowQuality,
       );
       if (afterCheck != null) {
-        await _serveCompleteLocalFile(req, afterCheck, target.contentType);
+        await _serveCompleteLocalFile(
+          req,
+          afterCheck,
+          target.contentType,
+          key,
+          range,
+        );
         return;
       }
-      req.response.statusCode = HttpStatus.badGateway;
-      await req.response.close();
+      _failures[target.videoId] = StreamFailure.fileMissing;
+      logEvent(
+        'proxy',
+        'cached-only file missing key=$key vid=${target.videoId} '
+            'range=$range status=${HttpStatus.notFound} avail=0',
+      );
+      await _failRequest(req, target, HttpStatus.notFound);
       return;
     }
 
-    final deadline = DateTime.now().add(const Duration(seconds: 12));
-    while (job.bytesWritten == 0 &&
-        !job.isCompleted &&
-        !job.hasError &&
-        DateTime.now().isBefore(deadline)) {
+    // No deadline here: the job's own upstream timeouts end the wait, and mpv's
+    // network-timeout (set in SenritsuAudioHandler) is longer than they are.
+    while (job.bytesWritten == 0 && !job.isCompleted && !job.hasError) {
       try {
         await job.onProgress.first.timeout(const Duration(milliseconds: 250));
       } catch (_) {}
     }
 
     if (job.hasError && job.bytesWritten == 0) {
-      req.response.statusCode = HttpStatus.badGateway;
-      await req.response.close();
+      logEvent(
+        'proxy',
+        'req key=$key vid=${target.videoId} method=${req.method} range=$range '
+            'status=${HttpStatus.badGateway} avail=0 '
+            'reason=${job.failure?.name ?? 'unknown'}',
+      );
+      await _failRequest(req, target, HttpStatus.badGateway);
       return;
     }
 
     if (job.isCompleted && await job.finalFile.exists()) {
-      await _serveCompleteLocalFile(req, job.finalFile, job.contentType);
+      await _serveCompleteLocalFile(req, job.finalFile, job.contentType, key, range);
       return;
     }
 
-    await _serveGrowingFile(req, job);
+    await _serveGrowingFile(req, job, key, range);
   }
 
   Future<void> _serveCompleteLocalFile(
     HttpRequest req,
     File file,
     String contentType,
+    String key,
+    String range,
   ) async {
     final total = await file.length();
     req.response.headers.set(HttpHeaders.contentTypeHeader, contentType);
@@ -596,6 +818,11 @@ class LocalStreamProxy {
     if (req.method == 'HEAD') {
       req.response.statusCode = HttpStatus.ok;
       req.response.headers.set(HttpHeaders.contentLengthHeader, total);
+      logEvent(
+        'proxy',
+        'req key=$key method=HEAD range=$range status=${HttpStatus.ok} '
+            'avail=$total source=file',
+      );
       await req.response.close();
       return;
     }
@@ -608,6 +835,12 @@ class LocalStreamProxy {
     if (start >= total) {
       req.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
       req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+      logEvent(
+        'proxy',
+        'req key=$key method=${req.method} range=$range '
+            'status=${HttpStatus.requestedRangeNotSatisfiable} '
+            'avail=$total source=file',
+      );
       await req.response.close();
       return;
     }
@@ -623,6 +856,11 @@ class LocalStreamProxy {
       req.response.statusCode = HttpStatus.ok;
     }
     req.response.headers.set(HttpHeaders.contentLengthHeader, length);
+    logEvent(
+      'proxy',
+      'req key=$key method=${req.method} range=$range '
+          'status=${req.response.statusCode} avail=$total source=file',
+    );
 
     try {
       await file.openRead(start, end + 1).pipe(req.response);
@@ -633,7 +871,12 @@ class LocalStreamProxy {
     }
   }
 
-  Future<void> _serveGrowingFile(HttpRequest req, _DownloadJob job) async {
+  Future<void> _serveGrowingFile(
+    HttpRequest req,
+    _DownloadJob job,
+    String key,
+    String range,
+  ) async {
     final total = job.totalLength;
     req.response.headers.set(HttpHeaders.contentTypeHeader, job.contentType);
     req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
@@ -643,6 +886,11 @@ class LocalStreamProxy {
       if (total != null && total > 0) {
         req.response.headers.set(HttpHeaders.contentLengthHeader, total);
       }
+      logEvent(
+        'proxy',
+        'req key=$key method=HEAD range=$range status=${HttpStatus.ok} '
+            'avail=${job.bytesWritten} total=${total ?? -1} source=growing',
+      );
       await req.response.close();
       return;
     }
@@ -664,6 +912,12 @@ class LocalStreamProxy {
         req.response.headers.set(HttpHeaders.contentLengthHeader, total);
       }
     }
+    logEvent(
+      'proxy',
+      'req key=$key method=${req.method} range=$range '
+          'status=${req.response.statusCode} avail=${job.bytesWritten} '
+          'total=${total ?? -1} source=growing',
+    );
 
     int cursor = start;
     try {
@@ -692,7 +946,17 @@ class LocalStreamProxy {
           continue;
         }
 
-        if (job.isCompleted || job.hasError) break;
+        if (job.hasError) {
+          logEvent(
+            'proxy',
+            'req aborted key=$key vid=${job.videoId} sent=${cursor - start} '
+                'avail=${job.bytesWritten} '
+                'reason=${job.failure?.name ?? 'unknown'}',
+          );
+          onRequestFailed?.call(job.videoId);
+          break;
+        }
+        if (job.isCompleted) break;
 
         try {
           await job.onProgress.first.timeout(const Duration(milliseconds: 200));

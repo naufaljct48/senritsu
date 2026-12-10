@@ -5,6 +5,113 @@ import '../models/playlist.dart';
 import '../models/theme_settings.dart';
 import '../models/track.dart';
 
+/// One Search screen history row: a submitted query or a picked track.
+sealed class SearchHistoryEntry {
+  const SearchHistoryEntry();
+
+  /// Identity for de-duplication: queries ignore case and outer spaces.
+  String get key;
+
+  Map<String, dynamic> toJson();
+
+  static SearchHistoryEntry? tryFromJson(dynamic json) {
+    if (json is! Map<String, dynamic>) return null;
+    try {
+      final q = json['q'];
+      if (q is String && q.trim().isNotEmpty) return QueryHistoryEntry(q);
+      final t = json['t'];
+      if (t is Map<String, dynamic>) return TrackHistoryEntry(Track.fromJson(t));
+    } catch (_) {}
+    return null;
+  }
+}
+
+class QueryHistoryEntry extends SearchHistoryEntry {
+  final String query;
+  QueryHistoryEntry(String query) : query = query.trim();
+
+  static String keyFor(String query) => 'q:${query.trim().toLowerCase()}';
+
+  @override
+  String get key => keyFor(query);
+
+  @override
+  Map<String, dynamic> toJson() => {'q': query};
+}
+
+class TrackHistoryEntry extends SearchHistoryEntry {
+  final Track track;
+  const TrackHistoryEntry(this.track);
+
+  @override
+  String get key => 't:${track.id}';
+
+  @override
+  Map<String, dynamic> toJson() => {'t': track.toJson()};
+}
+
+/// Playback cursor stored separately from the queue track list.
+class SavedPlaybackState {
+  final int index;
+  final String trackId;
+  final int positionMs;
+  final bool shuffle;
+  final String repeatMode;
+
+  const SavedPlaybackState({
+    required this.index,
+    required this.trackId,
+    required this.positionMs,
+    required this.shuffle,
+    required this.repeatMode,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        'trackId': trackId,
+        'positionMs': positionMs,
+        'shuffle': shuffle,
+        'repeatMode': repeatMode,
+      };
+
+  static SavedPlaybackState? tryFromJson(dynamic json) {
+    if (json is! Map<String, dynamic>) return null;
+    final index = json['index'];
+    final trackId = json['trackId'];
+    final positionMs = json['positionMs'];
+    final shuffle = json['shuffle'];
+    final repeatMode = json['repeatMode'];
+    if (index is! int ||
+        trackId is! String ||
+        trackId.isEmpty ||
+        positionMs is! int ||
+        shuffle is! bool ||
+        repeatMode is! String) {
+      return null;
+    }
+    return SavedPlaybackState(
+      index: index,
+      trackId: trackId,
+      positionMs: positionMs,
+      shuffle: shuffle,
+      repeatMode: repeatMode,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is SavedPlaybackState &&
+      other.index == index &&
+      other.trackId == trackId &&
+      other.positionMs == positionMs &&
+      other.shuffle == shuffle &&
+      other.repeatMode == repeatMode;
+
+  @override
+  int get hashCode =>
+      Object.hash(index, trackId, positionMs, shuffle, repeatMode);
+}
+
 class LocalStorage {
   static const _keySpotifySpDc = 'spotify_sp_dc';
   static const _keySpotifyAccessToken = 'spotify_access_token';
@@ -16,12 +123,15 @@ class LocalStorage {
   static const _keyPipedInstances = 'piped_instances';
   static const _keyLikedTracks = 'liked_tracks';
   static const _keyRecentTracks = 'recent_tracks';
+  static const _keySearchHistory = 'search_history';
   static const _keyDownloadedTracks = 'downloaded_tracks';
   static const _keyPlaylists = 'user_playlists';
   static const _keyVideoOverrides = 'track_video_overrides';
   static const _keyVideoMatches = 'track_video_matches';
   static const _keyThemeSettings = 'theme_settings';
   static const _keyRomanizedCache = 'romanized_cache_v1';
+  static const _keyPlaybackQueue = 'playback_session_queue';
+  static const _keyPlaybackState = 'playback_session_state';
 
   Future<String?> getSpotifySpDc() async {
     final prefs = await SharedPreferences.getInstance();
@@ -168,6 +278,29 @@ class LocalStorage {
     );
   }
 
+  Future<List<SearchHistoryEntry>> getSearchHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keySearchHistory);
+    if (raw == null) return [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map(SearchHistoryEntry.tryFromJson)
+          .whereType<SearchHistoryEntry>()
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveSearchHistory(List<SearchHistoryEntry> entries) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _keySearchHistory,
+      jsonEncode(entries.map((e) => e.toJson()).toList()),
+    );
+  }
+
   Future<List<UserPlaylist>> getPlaylists() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_keyPlaylists);
@@ -255,5 +388,64 @@ class LocalStorage {
       toSave = Map.fromEntries(entries.sublist(entries.length - 1200));
     }
     await prefs.setString(_keyRomanizedCache, jsonEncode(toSave));
+  }
+
+  Future<List<Track>?> getPlaybackQueue() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyPlaybackQueue);
+    if (raw == null) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List<dynamic>) return null;
+      // Reject the whole queue on any malformed item rather than shifting indices.
+      final tracks = <Track>[];
+      for (final item in decoded) {
+        final track = Track.fromJson(item as Map<String, dynamic>);
+        if (track.id.isEmpty) return null;
+        tracks.add(track);
+      }
+      return tracks;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> savePlaybackQueue(List<Track> queue) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _keyPlaybackQueue,
+      jsonEncode(queue.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<SavedPlaybackState?> getPlaybackState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyPlaybackState);
+    if (raw == null) return null;
+    try {
+      return SavedPlaybackState.tryFromJson(jsonDecode(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> savePlaybackState(SavedPlaybackState state) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPlaybackState, jsonEncode(state.toJson()));
+  }
+
+  Future<({List<Track> queue, SavedPlaybackState state})?>
+      getPlaybackSession() async {
+    final state = await getPlaybackState();
+    if (state == null) return null;
+    final queue = await getPlaybackQueue();
+    if (queue == null) return null;
+    return (queue: queue, state: state);
+  }
+
+  Future<void> clearPlaybackSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_keyPlaybackQueue);
+    await prefs.remove(_keyPlaybackState);
   }
 }

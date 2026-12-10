@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:reicons/reicons.dart';
+import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/glass_card.dart';
@@ -18,6 +19,7 @@ import '../../state/player_controller.dart';
 import '../../state/providers.dart';
 import '../../state/theme_controller.dart';
 import '../auth/account_login_webview.dart';
+import 'diagnostic_log_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -570,6 +572,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ),
                 Divider(height: 1, color: c.cardBorder),
+                ValueListenableBuilder<int>(
+                  valueListenable: appLog.listenable,
+                  builder: (context, _, _) {
+                    final count = appLog.length;
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(ReiconIcons.fileText, color: c.accentSecondary),
+                      title: const Text('Diagnostic Log'),
+                      subtitle: Text(
+                        '$count event${count == 1 ? '' : 's'} • Open to read, or copy to share',
+                      ),
+                      trailing: TextButton(
+                        onPressed: () => copyDiagnosticLog(context),
+                        child: const Text('Copy'),
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const DiagnosticLogScreen(),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                Divider(height: 1, color: c.cardBorder),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(ReiconIcons.headphones,
@@ -631,7 +657,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 18),
           Center(
             child: Text(
-              'Senritsu 旋律  •  v0.1.9',
+              '${AppConstants.appName} ${AppConstants.appSubtitle}  •  v${AppConstants.appVersion}',
               style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
             ),
           ),

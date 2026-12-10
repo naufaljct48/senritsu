@@ -3,11 +3,14 @@ import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../core/app_log.dart';
 import '../data/models/lyric_line.dart';
 import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
+import '../data/services/local_stream_proxy.dart';
 import '../data/services/lyrics_service.dart';
+import '../data/storage/local_storage.dart';
 import 'library_controller.dart';
 import 'providers.dart';
 import 'theme_controller.dart';
@@ -156,16 +159,233 @@ class NextTrackPlanner {
   }
 }
 
+/// One automatic retry per track load; a new load resets it and makes any
+/// retry still running for the old load stale.
+class PlaybackRetryGate {
+  int _load = 0;
+  int? _claimedLoad;
+  bool _inFlight = false;
+
+  int get load => _load;
+
+  /// A retry has been claimed and has not opened the track again yet.
+  bool get retrying => _inFlight;
+
+  void beginLoad() {
+    _load++;
+    _inFlight = false;
+  }
+
+  bool isCurrent(int load) => load == _load;
+
+  /// True at most once per load.
+  bool tryClaim() {
+    if (_claimedLoad == _load) return false;
+    _claimedLoad = _load;
+    _inFlight = true;
+    return true;
+  }
+
+  void finish(int load) {
+    if (load == _load) _inFlight = false;
+  }
+}
+
+/// Validated session snapshot ready to place into [PlayerUiState] paused.
+class RestoredPlaybackSession {
+  final List<Track> queue;
+  final int currentIndex;
+  final Duration position;
+  final Duration duration;
+  final bool shuffle;
+  final SenritsuRepeatMode repeatMode;
+  final SavedPlaybackState rawState;
+
+  const RestoredPlaybackSession({
+    required this.queue,
+    required this.currentIndex,
+    required this.position,
+    required this.duration,
+    required this.shuffle,
+    required this.repeatMode,
+    required this.rawState,
+  });
+
+  static RestoredPlaybackSession? tryBuild(
+    List<Track>? queue,
+    SavedPlaybackState? saved,
+  ) {
+    if (queue == null || saved == null || queue.isEmpty) return null;
+    if (saved.index < 0 || saved.index >= queue.length) return null;
+    final track = queue[saved.index];
+    if (track.id != saved.trackId) return null;
+    final repeatMode = SenritsuRepeatMode.values
+        .where((m) => m.name == saved.repeatMode)
+        .firstOrNull;
+    if (repeatMode == null) return null;
+    final duration =
+        track.duration > Duration.zero ? track.duration : Duration.zero;
+    return RestoredPlaybackSession(
+      queue: List<Track>.unmodifiable(queue),
+      currentIndex: saved.index,
+      position: PlaybackSessionTracker.clampRestoredPosition(
+        saved.positionMs,
+        duration,
+      ),
+      duration: duration,
+      shuffle: saved.shuffle,
+      repeatMode: repeatMode,
+      rawState: saved,
+    );
+  }
+}
+
+/// Persists queue contents only when tracks change and cursor state only when
+/// fields change, throttling periodic playing writes to [saveInterval].
+class PlaybackSessionTracker {
+  static const saveInterval = Duration(seconds: 10);
+  static const endResetWindow = Duration(seconds: 3);
+  static const maxUnknownDurationPosition = Duration(hours: 12);
+
+  final LocalStorage _storage;
+  final DateTime Function() _now;
+
+  List<Track>? _savedQueue;
+  SavedPlaybackState? _savedState;
+  DateTime? _lastStateSaveAt;
+  bool _hasPersisted = false;
+  Future<void> _writeChain = Future.value();
+
+  PlaybackSessionTracker(this._storage, {DateTime Function()? now})
+      : _now = now ?? DateTime.now;
+
+  static Duration clampRestoredPosition(int positionMs, Duration trackDuration) {
+    if (positionMs <= 0) return Duration.zero;
+    final pos = Duration(milliseconds: positionMs);
+    if (trackDuration > Duration.zero) {
+      if (trackDuration <= endResetWindow ||
+          pos >= trackDuration - endResetWindow) {
+        return Duration.zero;
+      }
+      return pos;
+    }
+    return pos > maxUnknownDurationPosition ? Duration.zero : pos;
+  }
+
+  void seed(RestoredPlaybackSession session) {
+    _savedQueue = session.queue;
+    _savedState = session.rawState;
+    _lastStateSaveAt = _now();
+    _hasPersisted = true;
+  }
+
+  /// Shifts the periodic throttle window forward without writing (used when
+  /// playback opens or unpauses so an initial stale tick cannot flush early).
+  void resetPeriodicClock() {
+    _lastStateSaveAt = _now();
+  }
+
+  Future<void> save(PlayerUiState s, {bool periodic = false}) {
+    final track = s.currentTrack;
+    if (track == null) {
+      if (!_hasPersisted) return Future.value();
+      _savedQueue = null;
+      _savedState = null;
+      _lastStateSaveAt = null;
+      _hasPersisted = false;
+      return _enqueue(_storage.clearPlaybackSession);
+    }
+
+    final now = _now();
+    if (periodic) {
+      final last = _lastStateSaveAt;
+      if (last != null && now.difference(last) < saveInterval) {
+        return Future.value();
+      }
+    }
+
+    final nextState = SavedPlaybackState(
+      index: s.currentIndex,
+      trackId: track.id,
+      positionMs: max(0, s.position.inMilliseconds),
+      shuffle: s.shuffle,
+      repeatMode: s.repeatMode.name,
+    );
+
+    final writeQueue = !_sameQueue(_savedQueue, s.queue);
+    final writeState = nextState != _savedState;
+    if (!writeQueue) {
+      _savedQueue = s.queue;
+    }
+    if (!writeQueue && !writeState) return Future.value();
+
+    List<Track>? queueSnapshot;
+    if (writeQueue) {
+      // Keep the caller's list reference for O(1) identical checks on ticks,
+      // and hand storage a snapshot so async serialization stays isolated.
+      _savedQueue = s.queue;
+      queueSnapshot = List<Track>.of(s.queue);
+    }
+    SavedPlaybackState? stateToWrite;
+    if (writeState) {
+      _savedState = nextState;
+      _lastStateSaveAt = now;
+      stateToWrite = nextState;
+    }
+    _hasPersisted = true;
+    return _enqueue(() async {
+      if (queueSnapshot != null) {
+        await _storage.savePlaybackQueue(queueSnapshot);
+      }
+      if (stateToWrite != null) {
+        await _storage.savePlaybackState(stateToWrite);
+      }
+    });
+  }
+
+  Future<void> _enqueue(Future<void> Function() op) {
+    final next = _writeChain.then((_) => op());
+    _writeChain = next.catchError((Object _) {});
+    return next;
+  }
+
+  static bool _sameQueue(List<Track>? a, List<Track> b) {
+    if (identical(a, b)) return true;
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.title != y.title ||
+          x.artist != y.artist ||
+          x.album != y.album ||
+          x.artworkUrl != y.artworkUrl ||
+          x.duration != y.duration ||
+          x.source != y.source ||
+          x.videoId != y.videoId ||
+          x.spotifyId != y.spotifyId ||
+          x.isrc != y.isrc) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
 class PlayerController extends StateNotifier<PlayerUiState> {
   final Ref _ref;
   final SenritsuAudioHandler _audioHandler;
   final InnerTubeService _innerTube;
   final LyricsService _lyrics;
+  final LocalStorage _storage;
 
   final List<StreamSubscription<dynamic>> _subs = [];
   final NextTrackPlanner _nextPlanner = NextTrackPlanner();
+  final PlaybackRetryGate _retryGate = PlaybackRetryGate();
+  late final PlaybackSessionTracker _session;
   late final AppLifecycleListener _lifecycle;
   Timer? _sleepTimer;
+  Duration? _pendingRestorePosition;
   String? _preResolvedForTrackId;
   String? _uiExtrasTrackId;
   bool _isAdvancing = false;
@@ -177,9 +397,114 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     this._audioHandler,
     this._innerTube,
     this._lyrics,
+    this._storage,
   ) : super(const PlayerUiState()) {
-    _lifecycle = AppLifecycleListener(onResume: _loadUiExtrasIfStale);
+    _session = PlaybackSessionTracker(_storage);
+    _lifecycle = AppLifecycleListener(
+      onStateChange: _handleLifecycleStateChange,
+    );
     _wireAudioCallbacks();
+    unawaited(_restoreSession());
+  }
+
+  void _saveSession() => unawaited(_session.save(state).catchError((Object _) {}));
+
+  bool get _canApplyRestore =>
+      _retryGate.load == 0 &&
+      state.queue.isEmpty &&
+      state.currentIndex < 0 &&
+      !state.isPlaying &&
+      !_audioHandler.player.state.playing;
+
+  static String _restoreDropReason(
+    List<Track>? queue,
+    SavedPlaybackState? saved,
+  ) {
+    if (queue == null || saved == null) return 'empty';
+    if (queue.isEmpty) return 'emptyQueue';
+    if (saved.index < 0 || saved.index >= queue.length) {
+      return 'indexOutOfRange(${saved.index}/${queue.length})';
+    }
+    if (queue[saved.index].id != saved.trackId) return 'trackIdMismatch';
+    final hasMode =
+        SenritsuRepeatMode.values.any((m) => m.name == saved.repeatMode);
+    if (!hasMode) return 'invalidRepeatMode(${saved.repeatMode})';
+    return 'invalid';
+  }
+
+  Future<void> _restoreSession() async {
+    final raw = await _storage.getPlaybackSession();
+    if (!mounted) return;
+    if (!_canApplyRestore) {
+      logEvent(
+        'player',
+        'restore dropped reason=playerActive load=${_retryGate.load} '
+            'queue=${state.queue.length} playing=${state.isPlaying}',
+      );
+      return;
+    }
+    final restored = RestoredPlaybackSession.tryBuild(raw?.queue, raw?.state);
+    if (restored == null) {
+      logEvent(
+        'player',
+        'restore dropped reason=${_restoreDropReason(raw?.queue, raw?.state)}',
+      );
+      return;
+    }
+    final track = restored.queue[restored.currentIndex];
+    logEvent(
+      'player',
+      'restore ok idx=${restored.currentIndex}/${restored.queue.length} '
+          'id=${track.id} vid=${track.videoId ?? 'none'} title="${track.title}" '
+          'pos=${restored.position.inMilliseconds}ms '
+          'shuffle=${restored.shuffle} repeat=${restored.repeatMode.name}',
+    );
+    _session.seed(restored);
+    _pendingRestorePosition = restored.position;
+    _lastEmittedPosition = restored.position;
+    state = state.copyWith(
+      queue: restored.queue,
+      currentIndex: restored.currentIndex,
+      position: restored.position,
+      duration: restored.duration,
+      isPlaying: false,
+      shuffle: restored.shuffle,
+      repeatMode: restored.repeatMode,
+      lyrics: const LyricsResult(synced: [], provider: 'none'),
+      isLoadingLyrics: _isForeground,
+      clearError: true,
+    );
+    _uiExtrasTrackId = null;
+    if (_isForeground) _loadUiExtras(track);
+  }
+
+  Future<void> _resumePendingRestore() async {
+    final startAt = _pendingRestorePosition;
+    if (startAt == null || state.isResolving) return;
+    logEvent(
+      'player',
+      'restore resume idx=${state.currentIndex} '
+          'id=${state.currentTrack?.id ?? 'none'} '
+          'startAt=${startAt.inMilliseconds}ms',
+    );
+    await _loadAndPlayAtIndex(
+      state.currentIndex,
+      startAt: startAt,
+      fromPendingRestore: true,
+    );
+  }
+
+  void _handleLifecycleStateChange(AppLifecycleState lifecycleState) {
+    if (!mounted) return;
+    switch (lifecycleState) {
+      case AppLifecycleState.resumed:
+        _loadUiExtrasIfStale();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _saveSession();
+    }
   }
 
   static bool get _isForeground {
@@ -207,29 +532,33 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   void _wireAudioCallbacks() {
     _audioHandler.onSkipNext = skipToNext;
     _audioHandler.onSkipPrevious = skipToPrevious;
+    _audioHandler.onPlayIdle = _resumePendingRestore;
     _audioHandler.onTrackCompleted = _handleTrackCompleted;
-    _audioHandler.onPlaybackError = (err) {
-      if (!mounted) return;
-      state = state.copyWith(isBuffering: false, isResolving: false, errorMessage: err);
-    };
+    _audioHandler.onPlaybackError = (_) => _recoverFromPlaybackError();
 
     _subs.add(
       _audioHandler.player.stream.playing.listen((playing) {
-        if (!mounted) return;
+        if (!mounted || _pendingRestorePosition != null) return;
+        final wasPlaying = state.isPlaying;
         state = state.copyWith(isPlaying: playing);
+        if (playing && !wasPlaying) {
+          _session.resetPeriodicClock();
+        } else if (!playing && wasPlaying && !state.isResolving) {
+          _saveSession();
+        }
       }),
     );
 
     _subs.add(
       _audioHandler.player.stream.buffering.listen((buffering) {
-        if (!mounted) return;
+        if (!mounted || _pendingRestorePosition != null) return;
         state = state.copyWith(isBuffering: buffering);
       }),
     );
 
     _subs.add(
       _audioHandler.player.stream.duration.listen((dur) {
-        if (!mounted) return;
+        if (!mounted || _pendingRestorePosition != null) return;
         if (dur > Duration.zero) {
           state = state.copyWith(duration: dur);
         }
@@ -238,7 +567,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
     _subs.add(
       _audioHandler.player.stream.position.listen((pos) {
-        if (!mounted) return;
+        if (!mounted || _pendingRestorePosition != null) return;
         final now = DateTime.now();
         if (shouldEmitPosition(
           position: pos,
@@ -250,6 +579,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           _lastEmittedPosition = pos;
           state = state.copyWith(position: pos);
           _maybePreResolveNextTrack(pos);
+          if (state.isPlaying && !state.isResolving) {
+            unawaited(
+              _session.save(state, periodic: true).catchError((Object _) {}),
+            );
+          }
         }
       }),
     );
@@ -274,6 +608,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     state = state.copyWith(queue: updated);
     if (state.currentIndex < 0) {
       playTrack(track, contextQueue: updated);
+    } else {
+      _saveSession();
     }
   }
 
@@ -285,6 +621,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final updated = List<Track>.from(state.queue);
     updated.insert(state.currentIndex + 1, track);
     state = state.copyWith(queue: updated);
+    _saveSession();
   }
 
   void removeFromQueue(int index) {
@@ -296,6 +633,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _preResolvedForTrackId = null;
     _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: newIdx);
+    _saveSession();
   }
 
   /// Computes the updated [currentIndex] after moving a queue item from [oldIndex]
@@ -341,6 +679,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _preResolvedForTrackId = null;
     _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: nextCurrent);
+    _saveSession();
   }
 
   /// Clears all upcoming tracks after the currently playing track.
@@ -353,6 +692,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _preResolvedForTrackId = null;
     _nextPlanner.invalidate();
     state = state.copyWith(queue: kept);
+    _saveSession();
   }
 
   Future<void> jumpToQueueIndex(int index) async {
@@ -363,26 +703,60 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> togglePlayPause() async {
     if (state.isPlaying) {
+      logEvent(
+        'player',
+        'pause id=${state.currentTrack?.id ?? 'none'} '
+            'pos=${state.position.inMilliseconds}ms',
+      );
       await _audioHandler.pause();
+    } else if (_pendingRestorePosition != null) {
+      logEvent(
+        'player',
+        'play id=${state.currentTrack?.id ?? 'none'} '
+            'pendingRestore=${_pendingRestorePosition!.inMilliseconds}ms',
+      );
+      await _resumePendingRestore();
     } else {
+      logEvent(
+        'player',
+        'play id=${state.currentTrack?.id ?? 'none'} '
+            'pos=${state.position.inMilliseconds}ms',
+      );
       await _audioHandler.play();
     }
   }
 
   Future<void> seek(Duration position) async {
-    final maxDur = state.duration > Duration.zero ? state.duration : position;
+    final maxMs = state.duration > Duration.zero
+        ? state.duration.inMilliseconds
+        : max(0, position.inMilliseconds);
     final clamped = Duration(
-      milliseconds: position.inMilliseconds.clamp(0, maxDur.inMilliseconds),
+      milliseconds: position.inMilliseconds.clamp(0, maxMs),
     );
+    logEvent(
+      'player',
+      'seek target=${clamped.inMilliseconds}ms'
+          '${_pendingRestorePosition != null ? ' pendingRestore=true' : ''}',
+    );
+    _lastEmittedPosition = clamped;
     state = state.copyWith(position: clamped);
+    if (_pendingRestorePosition != null) {
+      _pendingRestorePosition = clamped;
+      _saveSession();
+      return;
+    }
     await _audioHandler.seek(clamped);
+    if (mounted) _saveSession();
   }
 
   Future<void> seekBy(Duration delta) => seek(state.position + delta);
 
   void toggleShuffle() {
     _nextPlanner.invalidate();
-    state = state.copyWith(shuffle: !state.shuffle);
+    final next = !state.shuffle;
+    logEvent('player', 'shuffle enabled=$next');
+    state = state.copyWith(shuffle: next);
+    _saveSession();
   }
 
   void cycleRepeatMode() {
@@ -392,7 +766,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       SenritsuRepeatMode.one => SenritsuRepeatMode.off,
     };
     _nextPlanner.invalidate();
+    logEvent('player', 'repeat mode=${next.name}');
     state = state.copyWith(repeatMode: next);
+    _saveSession();
   }
 
   Future<void> skipToNext() async {
@@ -401,6 +777,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     try {
       final nextIdx = _computeNextIndex();
       if (nextIdx != null) {
+        final nextTrack = state.queue[nextIdx];
+        logEvent(
+          'player',
+          'skip next idx=$nextIdx/${state.queue.length} '
+              'id=${nextTrack.id} title="${nextTrack.title}"',
+        );
         state = state.copyWith(currentIndex: nextIdx, clearError: true);
         await _loadAndPlayAtIndex(nextIdx);
         return;
@@ -416,9 +798,27 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         if (fresh.isNotEmpty) {
           final updatedQueue = [...state.queue, ...fresh];
           final next = state.queue.length;
+          logEvent(
+            'player',
+            'skip next autoQueue added=${fresh.length} '
+                'idx=$next/${updatedQueue.length} '
+                'id=${fresh.first.id} title="${fresh.first.title}"',
+          );
           state = state.copyWith(queue: updatedQueue, currentIndex: next);
           await _loadAndPlayAtIndex(next);
+        } else {
+          logEvent(
+            'player',
+            'skip next endOfQueue idx=${state.currentIndex}/${state.queue.length} '
+                'autoQueue=true related=0',
+          );
         }
+      } else {
+        logEvent(
+          'player',
+          'skip next endOfQueue idx=${state.currentIndex}/${state.queue.length} '
+              'autoQueue=$autoQueue',
+        );
       }
     } finally {
       _isAdvancing = false;
@@ -428,12 +828,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Future<void> skipToPrevious() async {
     if (state.queue.isEmpty) return;
     if (state.position.inSeconds > 3) {
+      logEvent(
+        'player',
+        'skip prev restart pos=${state.position.inMilliseconds}ms',
+      );
       await seek(Duration.zero);
       return;
     }
     final prevIdx = state.currentIndex > 0
         ? state.currentIndex - 1
         : (state.repeatMode == SenritsuRepeatMode.all ? state.queue.length - 1 : 0);
+    final prevTrack = state.queue[prevIdx];
+    logEvent(
+      'player',
+      'skip prev idx=$prevIdx/${state.queue.length} '
+          'id=${prevTrack.id} title="${prevTrack.title}"',
+    );
     state = state.copyWith(currentIndex: prevIdx, clearError: true);
     await _loadAndPlayAtIndex(prevIdx);
   }
@@ -455,6 +865,10 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final target = DateTime.now().add(duration);
     state = state.copyWith(sleepTimerEndsAt: target, sleepAtEndOfTrack: false);
     _sleepTimer = Timer(duration, () async {
+      logEvent(
+        'player',
+        'sleepTimer fired mode=duration secs=${duration.inSeconds}',
+      );
       await _audioHandler.pause();
       if (mounted) {
         state = state.copyWith(clearSleepTimer: true, sleepAtEndOfTrack: false);
@@ -478,20 +892,42 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     state = state.copyWith(queue: updatedQueue);
 
     final resumePos = state.position;
-    await _loadAndPlayAtIndex(state.currentIndex, seekAfterOpen: resumePos);
+    final fromPending = _pendingRestorePosition != null;
+    await _loadAndPlayAtIndex(
+      state.currentIndex,
+      startAt: fromPending ? resumePos : Duration.zero,
+      seekAfterOpen: fromPending ? null : resumePos,
+    );
   }
 
   Future<void> _handleTrackCompleted() async {
+    // The end of a stream that just failed; the retry reopens the track.
+    if (_retryGate.retrying || _pendingRestorePosition != null) return;
     if (state.sleepAtEndOfTrack) {
+      logEvent(
+        'player',
+        'completed id=${state.currentTrack?.id ?? 'none'} '
+            'next=pause(sleepEndOfTrack)',
+      );
+      logEvent('player', 'sleepTimer fired mode=endOfTrack');
       state = state.copyWith(sleepAtEndOfTrack: false, clearSleepTimer: true);
       await _audioHandler.pause();
       return;
     }
     if (state.repeatMode == SenritsuRepeatMode.one) {
+      logEvent(
+        'player',
+        'completed id=${state.currentTrack?.id ?? 'none'} next=repeatOne',
+      );
       await seek(Duration.zero);
       await _audioHandler.play();
       return;
     }
+    logEvent(
+      'player',
+      'completed id=${state.currentTrack?.id ?? 'none'} '
+          'idx=${state.currentIndex}/${state.queue.length} next=skipToNext',
+    );
     await skipToNext();
   }
 
@@ -500,23 +936,52 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Future<void> _loadAndPlayAtIndex(
     int index, {
     Duration? seekAfterOpen,
+    Duration startAt = Duration.zero,
+    bool fromPendingRestore = false,
   }) async {
     if (index < 0 || index >= state.queue.length) return;
     final rawTrack = state.queue[index];
+    _retryGate.beginLoad();
+    final load = _retryGate.load;
+    logEvent(
+      'player',
+      'load #$load start title="${rawTrack.title}" source=${rawTrack.source.name} '
+          'id=${rawTrack.id} vid=${rawTrack.videoId ?? 'none'} '
+          'queue=$index/${state.queue.length}'
+          '${fromPendingRestore ? ' fromRestore=true startAt=${startAt.inMilliseconds}ms' : ''}',
+    );
+    if (!fromPendingRestore) {
+      _pendingRestorePosition = null;
+    }
     _preResolvedForTrackId = null;
     _nextPlanner.invalidate();
 
+    final initialPos = startAt > Duration.zero ? startAt : Duration.zero;
+    _lastEmittedPosition = initialPos;
     state = state.copyWith(
       isResolving: true,
-      position: Duration.zero,
+      position: initialPos,
       duration: rawTrack.duration,
       lyrics: const LyricsResult(synced: [], provider: 'none'),
       isLoadingLyrics: true,
       clearError: true,
     );
+    _saveSession();
 
     _uiExtrasTrackId = null;
     if (_isForeground) _loadUiExtras(rawTrack);
+
+    bool isCurrent() => mounted && _retryGate.isCurrent(load);
+    Duration currentStartAt() =>
+        fromPendingRestore ? (_pendingRestorePosition ?? initialPos) : initialPos;
+    // Keep pending restore until mpv actually opens so a failed resolve can be
+    // retried with Play instead of calling player.play() on an idle engine.
+    bool beforeOpen() {
+      if (!isCurrent()) return false;
+      _pendingRestorePosition = null;
+      _session.resetPeriodicClock();
+      return true;
+    }
 
     try {
       final lib = _ref.read(libraryControllerProvider);
@@ -524,13 +989,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       final resolvedTrack = await _ref
           .read(libraryControllerProvider.notifier)
           .withVideoId(rawTrack);
+      if (!isCurrent()) return;
 
       if (resolvedTrack.videoId == null) {
+        final msg = 'No audio source found for "${rawTrack.title}".';
+        logEvent('player', 'error load=#$load msg=$msg');
         state = state.copyWith(
           isResolving: false,
-          errorMessage: 'No audio source found for "${rawTrack.title}".',
+          errorMessage: msg,
         );
         return;
+      }
+      if (rawTrack.videoId == null) {
+        logEvent(
+          'player',
+          'load #$load matched id=${rawTrack.id} vid=${resolvedTrack.videoId}',
+        );
       }
 
       // Persist resolved videoId back into queue slot
@@ -538,15 +1012,26 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         final q = List<Track>.from(state.queue);
         q[index] = resolvedTrack;
         state = state.copyWith(queue: q);
+        _saveSession();
       }
 
       final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
+      if (!isCurrent()) return;
 
       Future<void> finishOpen() async {
         if (seekAfterOpen != null && seekAfterOpen > Duration.zero) {
           await _audioHandler.seek(seekAfterOpen);
+          if (!isCurrent()) return;
+          _lastEmittedPosition = seekAfterOpen;
+          state = state.copyWith(position: seekAfterOpen);
+          _saveSession();
         }
         state = state.copyWith(isResolving: false);
+        logEvent(
+          'player',
+          'load #$load open finished vid=${resolvedTrack.videoId}'
+              '${seekAfterOpen != null && seekAfterOpen > Duration.zero ? ' seekAfterOpen=${seekAfterOpen.inMilliseconds}ms' : ''}',
+        );
         unawaited(
           _ref.read(libraryControllerProvider.notifier).recordRecent(resolvedTrack),
         );
@@ -556,11 +1041,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       final playedCached = await _audioHandler.playFromCacheIfAvailable(
         resolvedTrack,
         allowLowQuality: dataSaver,
+        startAt: currentStartAt(),
+        beforeOpen: beforeOpen,
       );
       if (playedCached) {
+        final bucket =
+            LocalStreamProxy.lastLocalBucket(resolvedTrack.videoId!) ?? 'local';
+        logEvent(
+          'player',
+          'load #$load served path=$bucket vid=${resolvedTrack.videoId} '
+              'dataSaver=$dataSaver',
+        );
+        if (!isCurrent()) return;
         await finishOpen();
         return;
       }
+      if (!isCurrent()) return;
 
       ResolvedAudioStream? resolvedStream;
       Object? resolveError;
@@ -573,40 +1069,208 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       } catch (e) {
         resolveError = e;
       }
+      if (!isCurrent()) return;
 
       if (resolvedStream == null) {
+        final why =
+            resolveError != null ? sanitizeLogError(resolveError) : 'no stream';
         // Usually no network: a saver-quality local file beats no playback.
         if (!dataSaver &&
             await _audioHandler.playFromCacheIfAvailable(
               resolvedTrack,
               allowLowQuality: true,
+              startAt: currentStartAt(),
+              beforeOpen: beforeOpen,
             )) {
+          final bucket =
+              LocalStreamProxy.lastLocalBucket(resolvedTrack.videoId!) ??
+                  'saver cache';
+          logEvent(
+            'player',
+            'load #$load resolve failed ($why) fallback=$bucket '
+                'vid=${resolvedTrack.videoId}',
+          );
+          if (!isCurrent()) return;
           await finishOpen();
           return;
         }
+        if (!isCurrent()) return;
+        logEvent(
+          'player',
+          'load #$load resolve failed ($why) fallback=none '
+              'vid=${resolvedTrack.videoId}',
+        );
+        final msg = resolveError != null
+            ? 'Playback error: $resolveError'
+            : 'No audio-only stream for this track. Check your connection, '
+                'or turn on Video Fallback in Settings.';
+        logEvent('player', 'error load=#$load msg=${sanitizeLogError(msg)}');
         state = state.copyWith(
           isResolving: false,
-          errorMessage: resolveError != null
-              ? 'Playback error: $resolveError'
-              : 'No audio-only stream for this track. Check your connection, '
-                  'or turn on Video Fallback in Settings.',
+          errorMessage: msg,
         );
         return;
       }
 
+      logEvent(
+        'player',
+        'load #$load served path=stream vid=${resolvedTrack.videoId} '
+            'quality=${resolvedStream.lowQuality ? 'saver' : 'normal'} '
+            '${describeStreamUrl(resolvedStream.url)}',
+      );
       await _audioHandler.playResolvedTrack(
         resolvedTrack,
         resolvedStream.url,
         httpHeaders: resolvedStream.headers,
         lowQuality: resolvedStream.lowQuality,
+        startAt: currentStartAt(),
+        beforeOpen: beforeOpen,
       );
+      if (!isCurrent()) return;
       await finishOpen();
     } catch (e) {
+      if (!isCurrent()) return;
+      _audioHandler.lastRawError = '$e';
+      final msg = playbackFailureMessage(null);
+      logEvent(
+        'player',
+        'error load=#$load msg=$msg raw=${sanitizeLogError(e)}',
+      );
       state = state.copyWith(
         isResolving: false,
-        errorMessage: 'Playback error: $e',
+        errorMessage: msg,
       );
     }
+  }
+
+  /// Short, URL-free text for a track that could not be played.
+  static String playbackFailureMessage(StreamFailure? reason) {
+    final why = switch (reason) {
+      StreamFailure.expired => 'stream expired',
+      StreamFailure.refused => 'source refused the request',
+      StreamFailure.noConnection => 'no connection',
+      StreamFailure.timedOut => 'connection timed out',
+      StreamFailure.fileMissing => 'saved file not found',
+      null => null,
+    };
+    return why == null
+        ? "Couldn't play this track."
+        : "Couldn't play this track ($why).";
+  }
+
+  /// Retries the current track once from where it was: the cached file if one
+  /// is complete, else a freshly resolved stream. A second failure, or a
+  /// failed retry, leaves a short message. Same path in the background.
+  Future<void> _recoverFromPlaybackError() async {
+    if (!mounted || _retryGate.retrying || _pendingRestorePosition != null) {
+      return;
+    }
+    final track = state.currentTrack;
+    final videoId = track?.videoId;
+    if (track == null || videoId == null || !_retryGate.tryClaim()) {
+      logEvent(
+        'player',
+        'retry denied load=#${_retryGate.load} vid=${videoId ?? 'none'}',
+      );
+      _showPlaybackFailure(videoId);
+      return;
+    }
+    final load = _retryGate.load;
+    bool current() => mounted && _retryGate.isCurrent(load);
+    // Errors from here until the reopen belong to the failure being retried.
+    bool beforeOpen() {
+      if (!current()) return false;
+      _retryGate.finish(load);
+      return true;
+    }
+
+    final from = state.position;
+    final play = _audioHandler.player.state.playing;
+    logEvent(
+      'player',
+      'retry claimed load=#$load vid=$videoId from=${from.inMilliseconds}ms play=$play',
+    );
+    state = state.copyWith(isResolving: true, clearError: true);
+    var reopened = false;
+    var reopenedVia = 'none';
+    try {
+      // One failure arrives as several mpv lines plus maybe a proxy report,
+      // and an end-of-file; let them land before the reopen.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
+      if (current()) {
+        reopened = await _audioHandler.playFromCacheIfAvailable(
+          track,
+          allowLowQuality: dataSaver,
+          startAt: from,
+          play: play,
+          beforeOpen: beforeOpen,
+        );
+        if (reopened) {
+          reopenedVia = LocalStreamProxy.lastLocalBucket(videoId) ?? 'local';
+        }
+      }
+      if (!reopened && current()) {
+        final stream = await _innerTube.resolveAudioStream(
+          videoId,
+          pipedInstances: _ref.read(libraryControllerProvider).pipedInstances,
+          forceRefresh: true,
+          lowQuality: dataSaver,
+        );
+        if (stream != null) {
+          await _audioHandler.playResolvedTrack(
+            track,
+            stream.url,
+            httpHeaders: stream.headers,
+            lowQuality: stream.lowQuality,
+            startAt: from,
+            play: play,
+            beforeOpen: beforeOpen,
+          );
+          reopened = true;
+          reopenedVia = 'stream(${stream.lowQuality ? 'saver' : 'normal'})';
+        }
+      }
+    } catch (e) {
+      _audioHandler.lastRawError = '$e';
+      logEvent(
+        'player',
+        'retry error load=#$load vid=$videoId err=${sanitizeLogError(e)}',
+      );
+    } finally {
+      _retryGate.finish(load);
+    }
+    if (!current()) {
+      logEvent('player', 'retry superseded load=#$load vid=$videoId');
+      return;
+    }
+    if (reopened) {
+      logEvent(
+        'player',
+        'retry ok load=#$load vid=$videoId via=$reopenedVia '
+            'from=${from.inMilliseconds}ms',
+      );
+      state = state.copyWith(isResolving: false);
+    } else {
+      logEvent('player', 'retry failed load=#$load vid=$videoId');
+      _showPlaybackFailure(videoId);
+    }
+  }
+
+  void _showPlaybackFailure(String? videoId) {
+    if (!mounted) return;
+    final reason =
+        videoId == null ? null : _audioHandler.streamFailureFor(videoId);
+    final msg = playbackFailureMessage(reason);
+    logEvent(
+      'player',
+      'error vid=${videoId ?? 'none'} reason=${reason?.name ?? 'none'} msg=$msg',
+    );
+    state = state.copyWith(
+      isBuffering: false,
+      isResolving: false,
+      errorMessage: msg,
+    );
   }
 
   /// Crucial for iOS Background Playback:
@@ -634,7 +1298,10 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           .read(libraryControllerProvider.notifier)
           .withVideoId(queued);
       final vid = nextTrack.videoId;
-      if (vid == null) return;
+      if (vid == null) {
+        logEvent('player', 'preResolve skip reason=noVideoId id=${queued.id}');
+        return;
+      }
       if (queued.videoId == null &&
           mounted &&
           nextIdx < state.queue.length &&
@@ -642,6 +1309,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         final q = List<Track>.from(state.queue);
         q[nextIdx] = nextTrack;
         state = state.copyWith(queue: q);
+        _saveSession();
       }
       await _preResolveUnlessCached(vid, lib.pipedInstances, dataSaver);
       return;
@@ -668,13 +1336,19 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     bool dataSaver,
   ) async {
     if (await _audioHandler.isTrackCached(videoId, allowLowQuality: dataSaver)) {
+      logEvent(
+        'player',
+        'preResolve skip reason=cached vid=$videoId dataSaver=$dataSaver',
+      );
       return;
     }
+    logEvent('player', 'preResolve start vid=$videoId dataSaver=$dataSaver');
     await _innerTube.preResolve(
       videoId,
       pipedInstances: pipedInstances,
       lowQuality: dataSaver,
     );
+    logEvent('player', 'preResolve done vid=$videoId dataSaver=$dataSaver');
   }
 
   void _loadUiExtras(Track track) {
@@ -758,6 +1432,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   @override
   void dispose() {
+    if (_audioHandler.onPlayIdle == _resumePendingRestore) {
+      _audioHandler.onPlayIdle = null;
+    }
     _lifecycle.dispose();
     _sleepTimer?.cancel();
     for (final s in _subs) {
@@ -774,5 +1451,6 @@ final playerControllerProvider =
     ref.read(audioHandlerProvider),
     ref.read(innerTubeServiceProvider),
     ref.read(lyricsServiceProvider),
+    ref.read(localStorageProvider),
   );
 });

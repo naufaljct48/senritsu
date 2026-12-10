@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
+import 'network_type.dart';
 import 'potoken_webview_resolver.dart';
 import 'stream_selection.dart';
 
@@ -618,10 +620,36 @@ class InnerTubeService {
     required bool allowPoTokenMint,
   }) async {
     final key = _cacheKey(videoId, lowQuality);
+    final mode = allowPoTokenMint ? 'play' : 'preResolve';
+    final quality = lowQuality ? 'saver' : 'normal';
+    // Fire off-path so network detection never adds an await before stream resolution.
+    unawaited(
+      currentNetworkKind()
+          .then(
+            (kind) => logEvent(
+              'net',
+              'vid=$videoId kind=${kind.name} dataSaver=$lowQuality mode=$mode',
+            ),
+          )
+          .catchError((Object _) {}),
+    );
     if (!forceRefresh) {
       final cached = _streamCache[key];
-      if (cached != null && cached.isValid) return cached.stream;
+      if (cached != null && cached.isValid) {
+        logEvent(
+          'resolve',
+          'cache hit vid=$videoId quality=$quality mode=$mode '
+              '${describeStreamUrl(cached.stream.url)}',
+        );
+        return cached.stream;
+      }
     }
+
+    final sw = Stopwatch()..start();
+    logEvent(
+      'resolve',
+      'start vid=$videoId quality=$quality mode=$mode forceRefresh=$forceRefresh',
+    );
 
     ResolvedAudioStream? resolved = await _resolveViaVisionOs(
       videoId,
@@ -632,6 +660,9 @@ class InnerTubeService {
     final videoFallback = <(ResolvedAudioStream, int)>[];
     for (final client in streamClients) {
       if (resolved != null) break;
+      final clientLabel =
+          client.payload['context']?['client']?['clientName']?.toString() ??
+              'client';
       try {
         final manifest = await _fetchManifest(videoId, client);
         final ua = clientUserAgent(client);
@@ -646,32 +677,80 @@ class InnerTubeService {
             ));
           }
         }
-        for (final s
-            in orderManifestCandidates(manifest, lowQuality: lowQuality)) {
-          final candidate = ResolvedAudioStream(
-            url: s.url.toString(),
-            headers: hdrs,
-            lowQuality: lowQuality,
+        final candidates =
+            orderManifestCandidates(manifest, lowQuality: lowQuality);
+        if (candidates.isEmpty) {
+          logEvent(
+            'resolve',
+            'tier=ytExplode($clientLabel) vid=$videoId fail=noFormats '
+                'muxed=${manifest.muxed.length}',
           );
-          if (await _probeStreamFullness(
-                candidate,
-                knownLength: s.size.totalBytes,
-              ) ==
-              2) {
-            resolved = candidate;
-            break;
+        } else {
+          final probes = <String>[];
+          for (final s in candidates) {
+            final candidate = ResolvedAudioStream(
+              url: s.url.toString(),
+              headers: hdrs,
+              lowQuality: lowQuality,
+            );
+            final reach = await _probeStreamFullness(
+              candidate,
+              knownLength: s.size.totalBytes,
+            );
+            if (reach == 2) {
+              logEvent(
+                'resolve',
+                'tier=ytExplode($clientLabel) vid=$videoId ok '
+                    'itag=${s.tag} bitrate=${s.bitrate.bitsPerSecond} '
+                    'size=${s.size.totalBytes}',
+              );
+              resolved = candidate;
+              break;
+            }
+            probes.add('${s.tag}:$reach');
+          }
+          if (resolved == null) {
+            logEvent(
+              'resolve',
+              'tier=ytExplode($clientLabel) vid=$videoId fail=probe '
+                  'probes=${probes.join(',')}',
+            );
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        logEvent(
+          'resolve',
+          'tier=ytExplode($clientLabel) vid=$videoId fail=exception '
+              'type=${e.runtimeType}',
+        );
+      }
       if (resolved != null) break;
     }
 
     // Opt-in only ([allowVideoFallback]): the muxed file carries video the
     // player discards, so it is never used unless the user asked for it.
-    for (final (candidate, size) in videoFallback) {
-      if (resolved != null) break;
-      if (await _probeStreamFullness(candidate, knownLength: size) == 2) {
-        resolved = candidate;
+    if (resolved == null && videoFallback.isNotEmpty) {
+      final probes = <String>[];
+      for (final (candidate, size) in videoFallback) {
+        if (resolved != null) break;
+        final reach = await _probeStreamFullness(candidate, knownLength: size);
+        final itag = Uri.tryParse(candidate.url)?.queryParameters['itag'] ?? '-';
+        if (reach == 2) {
+          logEvent(
+            'resolve',
+            'tier=videoFallback vid=$videoId ok itag=$itag size=$size '
+                '${describeStreamUrl(candidate.url)}',
+          );
+          resolved = candidate;
+        } else {
+          probes.add('$itag:$reach');
+        }
+      }
+      if (resolved == null) {
+        logEvent(
+          'resolve',
+          'tier=videoFallback vid=$videoId fail=probe probes=${probes.join(',')}',
+        );
       }
     }
 
@@ -682,6 +761,7 @@ class InnerTubeService {
         videoId,
         poToken: cachedPot?.poToken,
         lowQuality: lowQuality,
+        tier: 'ios',
       );
     }
 
@@ -692,6 +772,11 @@ class InnerTubeService {
       final minted = await _poTokenResolver.ensurePoToken(
         seedVideoId: videoId,
         forceRefresh: true,
+      );
+      logEvent(
+        'resolve',
+        'tier=poTokenMint vid=$videoId minted=${minted != null} '
+            'hasDirect=${minted?.directAudioUrl != null}',
       );
       if (minted?.visitorData != null && minted!.visitorData!.isNotEmpty) {
         _visitorData = minted.visitorData;
@@ -704,14 +789,26 @@ class InnerTubeService {
           headers: {'User-Agent': minted.userAgent},
           lowQuality: lowQuality,
         );
-        if (await _probeStreamFullness(candidate) == 2) {
+        final reach = await _probeStreamFullness(candidate);
+        if (reach == 2) {
+          logEvent(
+            'resolve',
+            'tier=poTokenDirect vid=$videoId ok '
+                '${describeStreamUrl(candidate.url)}',
+          );
           resolved = candidate;
+        } else {
+          logEvent(
+            'resolve',
+            'tier=poTokenDirect vid=$videoId fail=probe reach=$reach',
+          );
         }
       }
       resolved ??= await _resolveViaInnerTubeIos(
         videoId,
         poToken: minted?.poToken,
         lowQuality: lowQuality,
+        tier: 'poToken-ios',
       );
     }
 
@@ -721,6 +818,10 @@ class InnerTubeService {
         final cleanBase = base.endsWith('/')
             ? base.substring(0, base.length - 1)
             : base;
+        final parsedBase = Uri.tryParse(cleanBase);
+        final host = parsedBase != null && parsedBase.host.isNotEmpty
+            ? parsedBase.host
+            : '<invalid-host>';
         try {
           final res =
               await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
@@ -737,13 +838,32 @@ class InnerTubeService {
               final candidate =
                   ResolvedAudioStream(url: url, lowQuality: lowQuality);
               if (await _verifyStreamReachable(candidate)) {
+                final itag = item['itag'] ?? '-';
+                final bitrate = ((item['bitrate'] as num?) ?? 0).toInt();
+                final size = ((item['contentLength'] as num?) ?? -1).toInt();
+                logEvent(
+                  'resolve',
+                  'tier=piped($host) vid=$videoId ok '
+                      'itag=$itag bitrate=$bitrate size=$size',
+                );
                 resolved = candidate;
                 break;
               }
             }
             if (resolved != null) break;
+            logEvent(
+              'resolve',
+              'tier=piped($host) vid=$videoId fail=unreachable '
+                  'tried=${ordered.length}',
+            );
+          } else {
+            logEvent('resolve', 'tier=piped($host) vid=$videoId fail=noFormats');
           }
-        } catch (_) {
+        } catch (e) {
+          logEvent(
+            'resolve',
+            'tier=piped($host) vid=$videoId fail=exception type=${e.runtimeType}',
+          );
           continue;
         }
       }
@@ -761,6 +881,11 @@ class InnerTubeService {
         ..removeWhere((_, t) => now.difference(t) > _failureMemory)
         ..[videoId] = now;
     }
+    logEvent(
+      'resolve',
+      'done vid=$videoId quality=$quality mode=$mode '
+          'ok=${resolved != null} ms=${sw.elapsedMilliseconds}',
+    );
     return resolved;
   }
 
@@ -787,9 +912,13 @@ class InnerTubeService {
     bool lowQuality = false,
   }) async {
     final cached = _streamCache[_cacheKey(videoId, lowQuality)];
-    if (cached != null && cached.isValid) return;
+    if (cached != null && cached.isValid) {
+      logEvent('resolve', 'preResolve skip vid=$videoId reason=urlCached');
+      return;
+    }
     final failed = _failedAt[videoId];
     if (failed != null && DateTime.now().difference(failed) < _failureMemory) {
+      logEvent('resolve', 'preResolve skip vid=$videoId reason=recentFailure');
       return;
     }
     await _resolve(
@@ -910,12 +1039,25 @@ class InnerTubeService {
         visitorData: _playerVisitorData,
       );
       if (visitorData != null) _playerVisitorData = visitorData;
+      if (formats.isEmpty) {
+        logEvent('resolve', 'tier=visionos vid=$videoId fail=noFormats');
+        return null;
+      }
       final ordered = orderAudioCandidates<dynamic>(
         audioOnly: formats,
         bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
         isMp4: (f) => ((f['mimeType'] as String?) ?? '').startsWith('audio/mp4'),
         lowQuality: lowQuality,
       );
+      if (ordered.isEmpty) {
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId fail=noMatchingFormats '
+              'total=${formats.length}',
+        );
+        return null;
+      }
+      final probes = <String>[];
       for (final fmt in ordered) {
         final candidate = ResolvedAudioStream(
           url: fmt['url'] as String,
@@ -923,11 +1065,29 @@ class InnerTubeService {
           lowQuality: lowQuality,
         );
         final clen = int.tryParse(fmt['contentLength']?.toString() ?? '');
-        if (await _probeStreamFullness(candidate, knownLength: clen) == 2) {
+        final itag = fmt['itag'] ?? '-';
+        final reach = await _probeStreamFullness(candidate, knownLength: clen);
+        if (reach == 2) {
+          final bitrate = ((fmt['bitrate'] as num?) ?? 0).toInt();
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId ok itag=$itag bitrate=$bitrate '
+                'size=${clen ?? -1}',
+          );
           return candidate;
         }
+        probes.add('$itag:$reach');
       }
-    } catch (_) {}
+      logEvent(
+        'resolve',
+        'tier=visionos vid=$videoId fail=probe probes=${probes.join(',')}',
+      );
+    } catch (e) {
+      logEvent(
+        'resolve',
+        'tier=visionos vid=$videoId fail=exception type=${e.runtimeType}',
+      );
+    }
     return null;
   }
 
@@ -935,7 +1095,9 @@ class InnerTubeService {
     String videoId, {
     String? poToken,
     required bool lowQuality,
+    String tier = 'ios',
   }) async {
+    final hasPot = poToken != null && poToken.isNotEmpty;
     const iosUa =
         'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
     try {
@@ -984,6 +1146,14 @@ class InnerTubeService {
         bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
         lowQuality: lowQuality,
       );
+      if (ordered.isEmpty) {
+        logEvent(
+          'resolve',
+          'tier=$tier vid=$videoId hasPot=$hasPot fail=noFormats',
+        );
+        return null;
+      }
+      final probes = <String>[];
       for (final fmt in ordered) {
         final rawUrl = fmt['url'] as String;
         final finalUrl = (poToken != null &&
@@ -992,16 +1162,36 @@ class InnerTubeService {
             ? '$rawUrl&pot=${Uri.encodeQueryComponent(poToken)}'
             : rawUrl;
         final clen = int.tryParse(fmt['contentLength']?.toString() ?? '');
+        final itag = fmt['itag'] ?? '-';
         final candidate = ResolvedAudioStream(
           url: finalUrl,
           headers: const {'User-Agent': iosUa},
           lowQuality: lowQuality,
         );
         final reach = await _probeStreamFullness(candidate, knownLength: clen);
-        if (reach == 2) return candidate;
+        if (reach == 2) {
+          final bitrate = ((fmt['bitrate'] as num?) ?? 0).toInt();
+          logEvent(
+            'resolve',
+            'tier=$tier vid=$videoId hasPot=$hasPot ok '
+                'itag=$itag bitrate=$bitrate size=${clen ?? -1}',
+          );
+          return candidate;
+        }
+        probes.add('$itag:$reach');
       }
+      logEvent(
+        'resolve',
+        'tier=$tier vid=$videoId hasPot=$hasPot fail=probe '
+            'probes=${probes.join(',')}',
+      );
       return null;
-    } catch (_) {
+    } catch (e) {
+      logEvent(
+        'resolve',
+        'tier=$tier vid=$videoId hasPot=$hasPot fail=exception '
+            'type=${e.runtimeType}',
+      );
       return null;
     }
   }
