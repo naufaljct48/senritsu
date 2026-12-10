@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -19,6 +20,7 @@ import '../../state/player_controller.dart';
 import '../../state/providers.dart';
 import '../../state/theme_controller.dart';
 import '../auth/account_login_webview.dart';
+import '../player/mini_player.dart';
 import 'diagnostic_log_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -30,6 +32,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final ImagePicker _picker = ImagePicker();
+  final ScrollController _scrollController = ScrollController();
+  bool _showInlineTitle = false;
   int _cacheBytes = 0;
   int _cacheTracks = 0;
   NetworkKind? _network;
@@ -41,10 +45,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _refreshCacheStats();
     _refreshNetwork();
     _lifecycle = AppLifecycleListener(onResume: _refreshNetwork);
+    _scrollController.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    final collapsed =
+        _scrollController.hasClients && _scrollController.offset > 36;
+    if (collapsed != _showInlineTitle) {
+      setState(() => _showInlineTitle = collapsed);
+    }
   }
 
   @override
   void dispose() {
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -81,595 +97,657 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _openGitHub(BuildContext context) async {
+    HapticFeedback.lightImpact();
+    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+    try {
+      await InAppBrowser.openWithSystemBrowser(url: WebUri(repoUrl));
+    } catch (_) {
+      await Clipboard.setData(const ClipboardData(text: repoUrl));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('GitHub link copied: $repoUrl')),
+        );
+      }
+    }
+  }
+
+  Future<void> _copyGitHub(BuildContext context) async {
+    HapticFeedback.selectionClick();
+    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+    await Clipboard.setData(const ClipboardData(text: repoUrl));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('GitHub link copied to clipboard.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     final theme = ref.watch(themeControllerProvider);
     final lib = ref.watch(libraryControllerProvider);
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
     ref.listen<String?>(
       playerControllerProvider.select((s) => s.currentTrack?.id),
       (_, _) {
         Future.delayed(const Duration(seconds: 4), _refreshCacheStats);
       },
     );
-    final cacheMb = (_cacheBytes / (1024 * 1024)).toStringAsFixed(1);
 
-    return SafeArea(
-      bottom: false,
-      child: ListTileTheme(
-        data: ListTileThemeData(
-          dense: true,
-          visualDensity: const VisualDensity(vertical: -1.5),
-          minLeadingWidth: 22,
-          horizontalTitleGap: 12,
-          iconColor: c.inkSecondary,
-          titleTextStyle: AppTheme.bodyFont(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-            color: c.inkPrimary,
-          ),
-          subtitleTextStyle: AppTheme.bodyFont(
-            fontSize: 11.5,
-            height: 1.32,
-            color: c.inkSecondary,
-          ),
-        ),
-        child: ListView(
+    final cacheMb = (_cacheBytes / (1024 * 1024)).toStringAsFixed(1);
+    final capLabel = theme.maxStreamCacheMb >= 1024
+        ? '${(theme.maxStreamCacheMb / 1024).toStringAsFixed(0)} GB'
+        : '${theme.maxStreamCacheMb} MB';
+    final topInset = MediaQuery.paddingOf(context).top;
+    final statusGreen =
+        isDark ? const Color(0xFF1ED760) : const Color(0xFF1A9E4A);
+    final networkSuffix = _network == null
+        ? ''
+        : ' · Now ${_network == NetworkKind.cellular ? 'Cellular' : 'Wi-Fi'}';
+
+    return Stack(
+      children: [
+        ListView(
+          controller: _scrollController,
           padding: EdgeInsets.fromLTRB(
-            18,
             16,
-            18,
-            ref.watch(
-                    playerControllerProvider.select((s) => s.currentTrack != null))
-                ? 170
-                : 105,
+            topInset + 16,
+            16,
+            senritsuBottomDockClearance(context, hasTrack: hasTrack),
           ),
           children: [
-            Text(
-              'Settings',
-              style: AppTheme.displayFont(fontSize: 23, color: c.inkPrimary),
-            ),
-            const SizedBox(height: 16),
-
-            // 1. Theme Atmosphere
-            Text(
-              'THEME ATMOSPHERE',
-              style: AppTheme.monoFont(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: c.inkMuted,
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 2),
+              child: Text(
+                'Settings',
+                style: AppTheme.editorialFont(
+                  fontSize: 31,
+                  fontWeight: FontWeight.w700,
+                  color: c.inkPrimary,
+                  height: 1.08,
+                ),
               ),
             ),
-            const SizedBox(height: 8),
-          GlassCard(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: _ModeTile(
-                        label: 'Komorebi',
-                        sub: 'Light',
-                        icon: ReiconIcons.sun,
-                        selected: theme.themeMode == ThemeMode.light,
-                        onTap: () => _setThemeMode(ThemeMode.light),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _ModeTile(
-                        label: 'Yoru Lo-fi',
-                        sub: 'Dark',
-                        icon: ReiconIcons.moon,
-                        selected: theme.themeMode == ThemeMode.dark,
-                        onTap: () => _setThemeMode(ThemeMode.dark),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _ModeTile(
-                        label: 'System',
-                        sub: 'Auto',
-                        icon: ReiconIcons.phone,
-                        selected: theme.themeMode == ThemeMode.system,
-                        onTap: () => _setThemeMode(ThemeMode.system),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  'Color Palette',
-                  style: AppTheme.bodyFont(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: c.inkSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _PaletteTile(
-                        jpTag: AppPalette.warmAmber.japaneseTag,
-                        label: AppPalette.warmAmber.label,
-                        swatchA: const Color(0xFFF2C68D),
-                        swatchB: const Color(0xFF1A1D2B),
-                        selected: theme.palette == AppPalette.warmAmber,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          ref
+
+            // 1. Appearance
+            const InsetGroupLabel(
+              'Appearance',
+              padding: EdgeInsets.fromLTRB(14, 12, 14, 7),
+            ),
+            InsetGroupCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 13, 14, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SenritsuSegmentedControl<ThemeMode>(
+                          height: 32,
+                          selected: theme.themeMode,
+                          onChanged: (mode) => ref
                               .read(themeControllerProvider.notifier)
-                              .setPalette(AppPalette.warmAmber);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _PaletteTile(
-                        jpTag: AppPalette.matchaPastel.japaneseTag,
-                        label: AppPalette.matchaPastel.label,
-                        swatchA: const Color(0xFFA4D1A3),
-                        swatchB: const Color(0xFF1C2720),
-                        selected: theme.palette == AppPalette.matchaPastel,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          ref
-                              .read(themeControllerProvider.notifier)
-                              .setPalette(AppPalette.matchaPastel);
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Backdrop Style',
-                  style: AppTheme.bodyFont(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: c.inkSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 7,
-                  runSpacing: 7,
-                  children: BackgroundStyle.values.map((style) {
-                    final selected = theme.backgroundStyle == style;
-                    return GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        if (style == BackgroundStyle.customPhoto &&
-                            theme.customPhotoPath == null) {
-                          _pickCustomPhoto();
-                        } else {
-                          ref
-                              .read(themeControllerProvider.notifier)
-                              .setBackgroundStyle(style);
-                        }
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
+                              .setThemeMode(mode),
+                          segments: const [
+                            SenritsuSegment(
+                              value: ThemeMode.system,
+                              child: Text('System'),
+                            ),
+                            SenritsuSegment(
+                              value: ThemeMode.light,
+                              child: Text('Light'),
+                            ),
+                            SenritsuSegment(
+                              value: ThemeMode.dark,
+                              child: Text('Dark'),
+                            ),
+                          ],
                         ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? c.accentPrimary.withValues(alpha: 0.22)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(
-                            color: selected ? c.accentPrimary : c.cardBorder,
-                          ),
-                        ),
-                        child: Text(
-                          '${style.japaneseTag}  ${style.label}',
-                          style: AppTheme.displayFont(
-                            fontSize: 11.5,
+                        const SizedBox(height: 14),
+                        Text(
+                          'Color Palette',
+                          style: AppTheme.bodyFont(
+                            fontSize: 12,
                             fontWeight: FontWeight.w500,
-                            color: selected ? c.accentPrimary : c.inkPrimary,
+                            color: c.inkSecondary,
                           ),
                         ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: _pickCustomPhoto,
-                      icon: const Icon(ReiconIcons.image, size: 15),
-                      label: Text(
-                        theme.customPhotoPath != null
-                            ? 'Change Gallery Photo'
-                            : 'Pick Gallery Photo',
-                      ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _PaletteTile(
+                                jpTag: AppPalette.warmAmber.japaneseTag,
+                                label: AppPalette.warmAmber.label,
+                                swatchA: isDark
+                                    ? const Color(0xFFE5A97C)
+                                    : const Color(0xFF5D8067),
+                                swatchB: isDark
+                                    ? const Color(0xFF1A1D2B)
+                                    : const Color(0xFFF6F1E7),
+                                selected: theme.palette == AppPalette.warmAmber,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  ref
+                                      .read(themeControllerProvider.notifier)
+                                      .setPalette(AppPalette.warmAmber);
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _PaletteTile(
+                                jpTag: AppPalette.matchaPastel.japaneseTag,
+                                label: AppPalette.matchaPastel.label,
+                                swatchA: isDark
+                                    ? const Color(0xFFA4D1A3)
+                                    : const Color(0xFF6B9B72),
+                                swatchB: isDark
+                                    ? const Color(0xFF1C2720)
+                                    : const Color(0xFFEEF3E8),
+                                selected:
+                                    theme.palette == AppPalette.matchaPastel,
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  ref
+                                      .read(themeControllerProvider.notifier)
+                                      .setPalette(AppPalette.matchaPastel);
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Backdrop',
+                          style: AppTheme.bodyFont(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: c.inkSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: BackgroundStyle.values.map((style) {
+                            final selected = theme.backgroundStyle == style;
+                            return GestureDetector(
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                if (style == BackgroundStyle.customPhoto &&
+                                    theme.customPhotoPath == null) {
+                                  _pickCustomPhoto();
+                                } else {
+                                  ref
+                                      .read(themeControllerProvider.notifier)
+                                      .setBackgroundStyle(style);
+                                }
+                              },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10.5,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? c.accentPrimary.withValues(
+                                          alpha: isDark ? 0.18 : 0.13,
+                                        )
+                                      : c.tonalFill(isDark),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: selected
+                                        ? c.accentPrimary
+                                            .withValues(alpha: 0.55)
+                                        : Colors.transparent,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      style.japaneseTag,
+                                      style: AppTheme.editorialFont(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: selected
+                                            ? c.inkPrimary
+                                                .withValues(alpha: 0.78)
+                                            : c.inkMuted,
+                                        letterSpacing: 0,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4.5),
+                                    Text(
+                                      style.label,
+                                      style: AppTheme.bodyFont(
+                                        fontSize: 11.5,
+                                        fontWeight: selected
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                        color: selected
+                                            ? c.inkPrimary
+                                            : c.inkSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                        if (theme.backgroundStyle ==
+                                BackgroundStyle.customPhoto &&
+                            theme.customPhotoPath != null) ...[
+                          const SizedBox(height: 12),
+                          _LabeledSlider(
+                            label: 'Blur',
+                            value: theme.backgroundBlur,
+                            min: 0,
+                            max: 35,
+                            onChanged: (v) => ref
+                                .read(themeControllerProvider.notifier)
+                                .setBlur(v),
+                          ),
+                          _LabeledSlider(
+                            label: 'Dim',
+                            value: theme.backgroundDim,
+                            min: 0.10,
+                            max: 0.80,
+                            onChanged: (v) => ref
+                                .read(themeControllerProvider.notifier)
+                                .setDim(v),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (theme.customPhotoPath != null) ...[
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: () => ref
-                            .read(themeControllerProvider.notifier)
-                            .clearCustomPhoto(),
-                        child: const Text('Reset'),
-                      ),
-                    ],
-                  ],
-                ),
-                if (theme.backgroundStyle == BackgroundStyle.customPhoto &&
-                    theme.customPhotoPath != null) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 44,
-                        child: Text('Blur',
-                            style: AppTheme.monoFont(color: c.inkSecondary)),
-                      ),
-                      Expanded(
-                        child: Slider(
-                          value: theme.backgroundBlur,
-                          min: 0,
-                          max: 35,
-                          onChanged: (v) => ref
-                              .read(themeControllerProvider.notifier)
-                              .setBlur(v),
-                        ),
-                      ),
-                    ],
                   ),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 44,
-                        child: Text('Dim',
-                            style: AppTheme.monoFont(color: c.inkSecondary)),
-                      ),
-                      Expanded(
-                        child: Slider(
-                          value: theme.backgroundDim,
-                          min: 0.10,
-                          max: 0.80,
-                          onChanged: (v) => ref
-                              .read(themeControllerProvider.notifier)
-                              .setDim(v),
+                  const InsetGroupDivider(indent: 0),
+                  _SettingsRow(
+                    minHeight: 46,
+                    leading: Icon(
+                      ReiconIcons.image,
+                      size: 18,
+                      color: c.accentPrimary,
+                    ),
+                    title: theme.customPhotoPath != null
+                        ? 'Change Gallery Photo'
+                        : 'Pick Gallery Photo',
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (theme.customPhotoPath != null)
+                          _InlineAction(
+                            label: 'Reset',
+                            onTap: () => ref
+                                .read(themeControllerProvider.notifier)
+                                .clearCustomPhoto(),
+                          ),
+                        Icon(
+                          ReiconIcons.chevronRight,
+                          size: 16,
+                          color: c.inkMuted,
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
+                    onTap: _pickCustomPhoto,
                   ),
                 ],
-              ],
+              ),
             ),
-          ),
 
-          const SizedBox(height: 22),
-
-          // 2. Music Sources & Local Cache
-          Text(
-            'ACCOUNTS, SOURCES & CACHE',
-            style: AppTheme.monoFont(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: c.inkMuted,
+            // 2. Accounts
+            const InsetGroupLabel('Accounts'),
+            InsetGroupCard(
+              child: Column(
+                children: [
+                  _SettingsRow(
+                    leading: const BrandSourceIcon(
+                      source: TrackSource.youtubeMusic,
+                      size: 21,
+                    ),
+                    title: 'YouTube Music',
+                    subtitle: lib.ytMusicConnected
+                        ? (lib.ytMusicAccountName ??
+                            'Personal feed & playlists')
+                        : 'Personal feed & playlists',
+                    trailing: _ConnectionTrailing(
+                      connected: lib.ytMusicConnected,
+                      dotColor: statusGreen,
+                    ),
+                    onTap: () => _handleGoogleYtMusicAccount(context),
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    leading: const BrandSourceIcon(
+                      source: TrackSource.spotify,
+                      size: 21,
+                    ),
+                    title: 'Spotify',
+                    subtitle: lib.spotifyConnected
+                        ? (lib.spotifyAccountName ?? 'Search & playlist sync')
+                        : 'Search & playlist sync',
+                    trailing: _ConnectionTrailing(
+                      connected: lib.spotifyConnected,
+                      dotColor: statusGreen,
+                    ),
+                    onTap: () => _handleSpotifyAccount(context),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          GlassCard(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            child: Column(
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const BrandSourceIcon(
-                    source: TrackSource.youtubeMusic,
-                    size: 22,
-                  ),
-                  title: const Text('YouTube Music (Google Login)'),
-                  subtitle: Text(
-                    lib.ytMusicConnected
-                        ? 'Connected (${lib.ytMusicAccountName ?? "Google Account"}) — personal feed & playlists on'
-                        : 'Tap to sign in with Google in the app (YT Music feed & playlists)',
-                  ),
-                  trailing: lib.ytMusicConnected
-                      ? Icon(
-                          ReiconFilledIcons.checkCircle,
-                          color: c.accentSecondary,
-                          size: 20,
-                        )
-                      : const Icon(ReiconIcons.chevronRight, size: 18),
-                  onTap: () => _handleGoogleYtMusicAccount(context),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const BrandSourceIcon(
-                    source: TrackSource.spotify,
-                    size: 22,
-                  ),
-                  title: const Text('Spotify Account (Auto Login)'),
-                  subtitle: Text(
-                    lib.spotifyConnected
-                        ? 'Connected (${lib.spotifyAccountName ?? "Spotify"}) — search & playlists on'
-                        : 'Tap to sign in to Spotify (token & sp_dc set up automatically)',
-                  ),
-                  trailing: lib.spotifyConnected
-                      ? Icon(
-                          ReiconFilledIcons.checkCircle,
-                          color: c.spotifyGreen,
-                          size: 20,
-                        )
-                      : const Icon(ReiconIcons.chevronRight, size: 18),
-                  onTap: () => _handleSpotifyAccount(context),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: Icon(ReiconIcons.radio, color: c.accentPrimary),
-                  title: const Text('YT Music Auto-Queue (Radio)'),
-                  subtitle: const Text(
-                    'Keeps playing similar tracks when the queue runs out',
-                  ),
-                  value: theme.autoQueueEnabled,
-                  onChanged: (v) =>
-                      ref.read(themeControllerProvider.notifier).setAutoQueue(v),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.signal, color: c.accentPrimary),
-                  title: const Text('Data Saver'),
-                  subtitle: Text(
-                    'Lower-bitrate audio (about 0.4 MB/min) to save data'
-                    '${_network == null ? '' : ' • Now: ${_network == NetworkKind.cellular ? 'Cellular' : 'Wi-Fi'}'}',
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    children: [
-                      for (final (mode, label) in const [
-                        (DataSaverMode.off, 'Off'),
-                        (DataSaverMode.cellularOnly, 'Cellular'),
-                        (DataSaverMode.always, 'Always'),
-                      ])
-                        Expanded(
-                          child: _ChoiceChip(
-                            label: label,
-                            selected: theme.dataSaverMode == mode,
-                            onTap: () => ref
-                                .read(themeControllerProvider.notifier)
-                                .setDataSaverMode(mode),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: Icon(ReiconIcons.video, color: c.accentPrimary),
-                  title: const Text('Video Fallback'),
-                  subtitle: const Text(
-                    'Off: audio only. On: tracks with no audio-only stream '
-                    'play from the video file (uses more data)',
-                  ),
-                  value: theme.allowVideoFallback,
-                  onChanged: (v) => ref
-                      .read(themeControllerProvider.notifier)
-                      .setAllowVideoFallback(v),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: Icon(ReiconIcons.text, color: c.accentSecondary),
-                  title: const Text('Romanize Titles & Lyrics'),
-                  subtitle: const Text(
-                    'Show Romaji (JP), Hangul (KR) & Pinyin (CN) automatically',
-                  ),
-                  value: theme.showRomanized,
-                  onChanged: (v) => ref
-                      .read(themeControllerProvider.notifier)
-                      .setShowRomanized(v),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.hardDrive, color: c.accentSecondary),
-                  title: const Text('Stream Cache (Auto-LRU)'),
-                  subtitle: Text(
-                    '$_cacheTracks track${_cacheTracks == 1 ? '' : 's'} ($cacheMb MB / ${theme.maxStreamCacheMb >= 1024 ? "${(theme.maxStreamCacheMb / 1024).toStringAsFixed(0)} GB" : "${theme.maxStreamCacheMb} MB"}) • Offline Downloads are kept',
-                  ),
-                  trailing: TextButton(
-                    onPressed: () async {
-                      await ref.read(audioHandlerProvider).clearCache();
-                      await _refreshCacheStats();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Stream Cache cleared. Offline Downloads were kept.',
-                            ),
-                          ),
-                        );
-                      }
-                    },
-                    child: const Text('Clear'),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    children: [
-                      for (final mb in [250, 500, 1024, 2048])
-                        Expanded(
-                          child: _ChoiceChip(
-                            label: mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB',
-                            selected: theme.maxStreamCacheMb == mb,
-                            onTap: () => ref
-                                .read(themeControllerProvider.notifier)
-                                .setMaxStreamCacheMb(mb),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                Builder(
-                  builder: (_) {
-                    final dl = ref.watch(downloadControllerProvider);
-                    final dlMb = (dl.totalBytes / (1024 * 1024)).toStringAsFixed(1);
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(ReiconIcons.download, color: c.accentPrimary),
-                      title: const Text('Offline Downloads (Permanent)'),
-                      subtitle: Text(
-                        '${dl.downloadedKeys.length} track${dl.downloadedKeys.length == 1 ? '' : 's'} saved ($dlMb MB) • Never auto-cleared',
-                      ),
-                      trailing: dl.downloadedKeys.isEmpty
-                          ? null
-                          : TextButton(
-                              onPressed: () => _confirmClearDownloads(context),
-                              child: const Text('Clear'),
-                            ),
-                    );
-                  },
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.server, color: c.accentSky),
-                  title: const Text('Piped Fallback Instances'),
-                  subtitle: Text('${lib.pipedInstances.length} active instance${lib.pipedInstances.length == 1 ? '' : 's'}'),
-                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
-                  onTap: () => _showPipedInstancesDialog(context),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.sparkles, color: c.accentPrimary),
-                  title: const Text('Anonymous PoToken (Anti-403)'),
-                  subtitle: Text(
-                    ref.read(innerTubeServiceProvider).hasActivePoToken
-                        ? 'Active ✓ (Incognito WebView, no Google sign-in)'
-                        : 'Created on play (no risk to your Google account)',
-                  ),
-                  trailing: TextButton(
-                    onPressed: () {
-                      ref.read(innerTubeServiceProvider).invalidatePoToken();
-                      setState(() {});
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('PoToken reset. A new one will be made on next play.'),
-                        ),
-                      );
-                    },
-                    child: const Text('Reset'),
-                  ),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ValueListenableBuilder<int>(
-                  valueListenable: appLog.listenable,
-                  builder: (context, _, _) {
-                    final count = appLog.length;
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(ReiconIcons.fileText, color: c.accentSecondary),
-                      title: const Text('Diagnostic Log'),
-                      subtitle: Text(
-                        '$count event${count == 1 ? '' : 's'} • Open to read, or copy to share',
-                      ),
-                      trailing: TextButton(
-                        onPressed: () => copyDiagnosticLog(context),
-                        child: const Text('Copy'),
-                      ),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const DiagnosticLogScreen(),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(ReiconIcons.headphones,
-                      size: 19, color: c.inkSecondary),
-                  title: const Text('Audio Engine'),
-                  subtitle: const Text(
-                    'media_kit (libmpv) • Local Cache Proxy + iOS Background',
-                  ),
-                ),
-                Divider(height: 1, color: c.cardBorder),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: SvgPicture.asset(
-                    'assets/icons/github.svg',
-                    width: 21,
-                    height: 21,
-                    colorFilter: ColorFilter.mode(
-                      c.inkPrimary,
-                      BlendMode.srcIn,
+
+            // 3. Playback
+            const InsetGroupLabel('Playback'),
+            InsetGroupCard(
+              child: Column(
+                children: [
+                  _SettingsRow(
+                    leading: Icon(
+                      ReiconIcons.radio,
+                      size: 18,
+                      color: c.accentPrimary,
+                    ),
+                    title: 'Auto-Queue Radio',
+                    subtitle: 'Continue with similar YT Music tracks',
+                    trailing: Switch.adaptive(
+                      value: theme.autoQueueEnabled,
+                      activeTrackColor:
+                          isDark ? c.accentSecondary : c.accentPrimary,
+                      onChanged: (v) => ref
+                          .read(themeControllerProvider.notifier)
+                          .setAutoQueue(v),
                     ),
                   ),
-                  title: const Text('GitHub Repository'),
-                  subtitle: const Text('github.com/naufaljct48/senritsu'),
-                  trailing: const Icon(ReiconIcons.chevronRight, size: 18),
-                  onTap: () async {
-                    HapticFeedback.lightImpact();
-                    const repoUrl = 'https://github.com/naufaljct48/senritsu';
-                    try {
-                      await InAppBrowser.openWithSystemBrowser(
-                        url: WebUri(repoUrl),
-                      );
-                    } catch (_) {
-                      await Clipboard.setData(const ClipboardData(text: repoUrl));
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('GitHub link copied: $repoUrl'),
+                  const InsetGroupDivider(),
+                  _SettingsSegmentedRow<DataSaverMode>(
+                    leading: Icon(
+                      ReiconIcons.signal,
+                      size: 17.5,
+                      color: c.accentPrimary,
+                    ),
+                    title: 'Data Saver',
+                    subtitle: '~0.4 MB/min audio$networkSuffix',
+                    selected: theme.dataSaverMode,
+                    onChanged: (mode) => ref
+                        .read(themeControllerProvider.notifier)
+                        .setDataSaverMode(mode),
+                    segments: const [
+                      SenritsuSegment(
+                        value: DataSaverMode.off,
+                        child: Text('Off', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      SenritsuSegment(
+                        value: DataSaverMode.cellularOnly,
+                        child:
+                            Text('Cellular', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      SenritsuSegment(
+                        value: DataSaverMode.always,
+                        child: Text('Always', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    leading: Icon(
+                      ReiconIcons.video,
+                      size: 17.5,
+                      color: c.accentPrimary,
+                    ),
+                    title: 'Video Fallback',
+                    subtitle: 'Use muxed file when audio-only fails',
+                    trailing: Switch.adaptive(
+                      value: theme.allowVideoFallback,
+                      activeTrackColor:
+                          isDark ? c.accentSecondary : c.accentPrimary,
+                      onChanged: (v) => ref
+                          .read(themeControllerProvider.notifier)
+                          .setAllowVideoFallback(v),
+                    ),
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    leading: Icon(
+                      ReiconIcons.text,
+                      size: 17.5,
+                      color: c.accentSecondary,
+                    ),
+                    title: 'Romanize Titles & Lyrics',
+                    subtitle: 'Romaji, Hangul & Pinyin',
+                    trailing: Switch.adaptive(
+                      value: theme.showRomanized,
+                      activeTrackColor:
+                          isDark ? c.accentSecondary : c.accentPrimary,
+                      onChanged: (v) => ref
+                          .read(themeControllerProvider.notifier)
+                          .setShowRomanized(v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // 4. Storage
+            const InsetGroupLabel('Storage'),
+            InsetGroupCard(
+              child: Column(
+                children: [
+                  _SettingsSegmentedRow<int>(
+                    leading: Icon(
+                      ReiconIcons.hardDrive,
+                      size: 17.5,
+                      color: c.accentSecondary,
+                    ),
+                    title: 'Stream Cache',
+                    subtitle:
+                        '$_cacheTracks track${_cacheTracks == 1 ? '' : 's'} · $cacheMb MB of $capLabel',
+                    trailing: _InlineAction(
+                      label: 'Clear',
+                      onTap: () async {
+                        await ref.read(audioHandlerProvider).clearCache();
+                        await _refreshCacheStats();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Stream Cache cleared. Offline Downloads were kept.',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                    selected: theme.maxStreamCacheMb,
+                    onChanged: (mb) => ref
+                        .read(themeControllerProvider.notifier)
+                        .setMaxStreamCacheMb(mb),
+                    segments: [
+                      for (final mb in const [250, 500, 1024, 2048])
+                        SenritsuSegment(
+                          value: mb,
+                          child: Text(
+                            mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB',
+                            style: const TextStyle(fontSize: 11.5),
                           ),
-                        );
-                      }
-                    }
-                  },
-                  onLongPress: () async {
-                    HapticFeedback.selectionClick();
-                    const repoUrl = 'https://github.com/naufaljct48/senritsu';
-                    await Clipboard.setData(const ClipboardData(text: repoUrl));
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('GitHub link copied to clipboard.'),
+                        ),
+                    ],
+                  ),
+                  const InsetGroupDivider(),
+                  Builder(
+                    builder: (_) {
+                      final dl = ref.watch(downloadControllerProvider);
+                      final dlMb =
+                          (dl.totalBytes / (1024 * 1024)).toStringAsFixed(1);
+                      return _SettingsRow(
+                        leading: Icon(
+                          ReiconIcons.download,
+                          size: 17.5,
+                          color: c.accentPrimary,
+                        ),
+                        title: 'Offline Downloads',
+                        subtitle:
+                            '${dl.downloadedKeys.length} saved · $dlMb MB · Never auto-cleared',
+                        trailing: dl.downloadedKeys.isEmpty
+                            ? null
+                            : _InlineAction(
+                                label: 'Clear',
+                                onTap: () => _confirmClearDownloads(context),
+                              ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+
+            // 5. More (Audio Engine removed; PoToken & Piped moved to Advanced)
+            const InsetGroupLabel('More'),
+            InsetGroupCard(
+              child: Column(
+                children: [
+                  ValueListenableBuilder<int>(
+                    valueListenable: appLog.listenable,
+                    builder: (context, _, _) {
+                      final count = appLog.length;
+                      return _SettingsRow(
+                        leading: Icon(
+                          ReiconIcons.fileText,
+                          size: 17.5,
+                          color: c.accentSecondary,
+                        ),
+                        title: 'Diagnostic Log',
+                        subtitle:
+                            '$count event${count == 1 ? '' : 's'} · Local sanitized buffer',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _InlineAction(
+                              label: 'Copy',
+                              onTap: () => copyDiagnosticLog(context),
+                            ),
+                            Icon(
+                              ReiconIcons.chevronRight,
+                              size: 16,
+                              color: c.inkMuted,
+                            ),
+                          ],
+                        ),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const DiagnosticLogScreen(),
+                          ),
                         ),
                       );
-                    }
-                  },
-                ),
-              ],
+                    },
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    leading: Icon(
+                      Icons.tune_rounded,
+                      size: 18,
+                      color: c.accentSky,
+                    ),
+                    title: 'Advanced',
+                    subtitle: 'PoToken reset & Piped fallback',
+                    trailing: Icon(
+                      ReiconIcons.chevronRight,
+                      size: 16,
+                      color: c.inkMuted,
+                    ),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const _AdvancedSettingsScreen(),
+                      ),
+                    ),
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    minHeight: 46,
+                    leading: SvgPicture.asset(
+                      'assets/icons/github.svg',
+                      width: 18,
+                      height: 18,
+                      colorFilter: ColorFilter.mode(
+                        c.inkPrimary.withValues(alpha: 0.9),
+                        BlendMode.srcIn,
+                      ),
+                    ),
+                    title: 'GitHub Repository',
+                    trailing: Icon(
+                      ReiconIcons.chevronRight,
+                      size: 16,
+                      color: c.inkMuted,
+                    ),
+                    onTap: () => _openGitHub(context),
+                    onLongPress: () => _copyGitHub(context),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 18),
-          Center(
-            child: Text(
-              '${AppConstants.appName} ${AppConstants.appSubtitle}  •  v${AppConstants.appVersion}',
-              style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
-            ),
-          ),
-        ],
-      ),
-      ),
-    );
-  }
 
-  void _setThemeMode(ThemeMode mode) {
-    HapticFeedback.selectionClick();
-    ref.read(themeControllerProvider.notifier).setThemeMode(mode);
+            const SizedBox(height: 18),
+            Center(
+              child: Text(
+                '${AppConstants.appName} ${AppConstants.appSubtitle} · v${AppConstants.appVersion}',
+                style: AppTheme.monoFont(
+                  fontSize: 10.5,
+                  color: c.inkMuted.withValues(alpha: 0.8),
+                ),
+              ),
+            ),
+          ],
+        ),
+
+        // Collapsible frosted inline navigation bar — unmounted when at offset 0
+        // so no invisible BackdropFilter pass runs while viewing the top of Settings.
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: _showInlineTitle
+                ? RepaintBoundary(
+                    key: const ValueKey('settings_inline_bar'),
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                        child: Container(
+                          padding: EdgeInsets.only(top: topInset),
+                          height: topInset + 42,
+                          decoration: BoxDecoration(
+                            color: c.chromeSurface(isDark),
+                            border: Border(
+                              bottom: BorderSide(color: c.hairline, width: 0.6),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'Settings',
+                            style: AppTheme.bodyFont(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              color: c.inkPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ],
+    );
   }
 
   Future<void> _handleGoogleYtMusicAccount(BuildContext context) async {
@@ -690,10 +768,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: c.inkMuted.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
             ListTile(
               leading: Icon(ReiconIcons.refresh, color: c.ytCoral),
               title: const Text('Sync YT Music Playlists Now'),
-              subtitle: const Text('Pull Liked Music & playlists from your Google account'),
+              subtitle: const Text(
+                'Pull Liked Music & playlists from your Google account',
+              ),
               onTap: () async {
                 Navigator.pop(ctx);
                 final count = await ref
@@ -765,7 +855,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           visitorData: res.visitorData,
         );
     if (ok) {
-      // Refresh personal Home feed + pull YT Music playlists automatically
       ref.read(homeFeedControllerProvider.notifier).refresh();
       final count = await ref
           .read(libraryControllerProvider.notifier)
@@ -782,7 +871,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } else if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Couldn't verify the Google session. Try signing in again."),
+          content:
+              Text("Couldn't verify the Google session. Try signing in again."),
         ),
       );
     }
@@ -801,6 +891,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: c.inkMuted.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 8),
             ListTile(
               leading: const BrandSourceIcon(
                 source: TrackSource.spotify,
@@ -837,7 +937,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: Text('Synced $count Spotify playlist${count == 1 ? '' : 's'}.'),
+                        content: Text(
+                          'Synced $count Spotify playlist${count == 1 ? '' : 's'}.',
+                        ),
                       ),
                     );
                   }
@@ -1012,37 +1114,324 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Future<void> _showPipedInstancesDialog(BuildContext context) async {
-    final current = ref.read(libraryControllerProvider).pipedInstances;
-    final ctrl = TextEditingController(text: current.join('\n'));
+}
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Piped Fallback Instances'),
-        content: TextField(
-          controller: ctrl,
-          maxLines: 5,
-          decoration: const InputDecoration(
-            hintText: 'One URL per line',
-            border: OutlineInputBorder(),
-          ),
+Future<void> _showPipedInstancesDialog(
+  BuildContext context,
+  WidgetRef ref,
+) async {
+  final current = ref.read(libraryControllerProvider).pipedInstances;
+  final ctrl = TextEditingController(text: current.join('\n'));
+
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Piped Fallback Instances'),
+      content: TextField(
+        controller: ctrl,
+        maxLines: 5,
+        decoration: const InputDecoration(
+          hintText: 'One URL per line',
+          border: OutlineInputBorder(),
         ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              ctrl.text = AppConstants.defaultPipedInstances.join('\n');
-            },
-            child: const Text('Reset Defaults'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            ctrl.text = AppConstants.defaultPipedInstances.join('\n');
+          },
+          child: const Text('Reset Defaults'),
+        ),
+        FilledButton(
+          onPressed: () {
+            ref
+                .read(libraryControllerProvider.notifier)
+                .setPipedInstances(ctrl.text.split('\n'));
+            Navigator.pop(ctx);
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Secondary screen housing rare playback fallback controls so primary Settings
+/// stays scannable while keeping PoToken reset and Piped URL overrides reachable.
+class _AdvancedSettingsScreen extends ConsumerStatefulWidget {
+  const _AdvancedSettingsScreen();
+
+  @override
+  ConsumerState<_AdvancedSettingsScreen> createState() =>
+      _AdvancedSettingsScreenState();
+}
+
+class _AdvancedSettingsScreenState
+    extends ConsumerState<_AdvancedSettingsScreen> {
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    final pipedCount = ref.watch(
+      libraryControllerProvider.select((s) => s.pipedInstances.length),
+    );
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
+    final hasPoToken = ref.read(innerTubeServiceProvider).hasActivePoToken;
+
+    return Scaffold(
+      backgroundColor: c.baseBg,
+      appBar: AppBar(
+        backgroundColor: c.baseBg,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        elevation: 0,
+        title: Text(
+          'Advanced',
+          style: AppTheme.editorialFont(fontSize: 20, color: c.inkPrimary),
+        ),
+      ),
+      body: Stack(
+        children: [
+          ListView(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              4,
+              16,
+              senritsuBottomDockClearance(
+                context,
+                hasTrack: hasTrack,
+                includeTabBar: false,
+              ),
+            ),
+            children: [
+              const InsetGroupLabel(
+                'Stream Fallbacks',
+                padding: EdgeInsets.fromLTRB(14, 8, 14, 7),
+              ),
+              InsetGroupCard(
+                child: Column(
+                  children: [
+                    _SettingsRow(
+                      leading: Icon(
+                        ReiconIcons.sparkles,
+                        size: 18,
+                        color: c.accentPrimary,
+                      ),
+                      title: 'Anonymous PoToken (Anti-403)',
+                      subtitle: hasPoToken
+                          ? 'Active · Incognito WebView, no sign-in'
+                          : 'Generated on play · No Google account risk',
+                      trailing: _InlineAction(
+                        label: 'Reset',
+                        onTap: () {
+                          ref
+                              .read(innerTubeServiceProvider)
+                              .invalidatePoToken();
+                          setState(() {});
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'PoToken reset. A new one will be made on next play.',
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const InsetGroupDivider(),
+                    _SettingsRow(
+                      leading: Icon(
+                        ReiconIcons.server,
+                        size: 17.5,
+                        color: c.accentSky,
+                      ),
+                      title: 'Piped Fallback Instances',
+                      subtitle:
+                          '$pipedCount active instance${pipedCount == 1 ? '' : 's'}',
+                      trailing: Icon(
+                        ReiconIcons.chevronRight,
+                        size: 16,
+                        color: c.inkMuted,
+                      ),
+                      onTap: () => _showPipedInstancesDialog(context, ref),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                child: Text(
+                  'Only used automatically when primary audio stream resolution returns an error or 403.',
+                  style: AppTheme.bodyFont(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w400,
+                    color: c.inkMuted,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () {
-              ref
-                  .read(libraryControllerProvider.notifier)
-                  .setPipedInstances(ctrl.text.split('\n'));
-              Navigator.pop(ctx);
-            },
-            child: const Text('Save'),
+          const PushedMiniPlayerDock(),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsRow extends StatelessWidget {
+  final Widget leading;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final double minHeight;
+
+  const _SettingsRow({
+    required this.leading,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.onTap,
+    this.onLongPress,
+    this.minHeight = 50,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    final body = ConstrainedBox(
+      constraints: BoxConstraints(minHeight: minHeight),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          children: [
+            SizedBox(width: 26, height: 26, child: Center(child: leading)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTheme.bodyFont(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: c.inkPrimary,
+                      height: 1.24,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.bodyFont(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w400,
+                        color: c.inkSecondary,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing!,
+            ],
+          ],
+        ),
+      ),
+    );
+
+    if (onTap == null && onLongPress == null) return body;
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: body,
+    );
+  }
+}
+
+class _SettingsSegmentedRow<T> extends StatelessWidget {
+  final Widget leading;
+  final String title;
+  final String subtitle;
+  final Widget? trailing;
+  final List<SenritsuSegment<T>> segments;
+  final T selected;
+  final ValueChanged<T> onChanged;
+
+  const _SettingsSegmentedRow({
+    required this.leading,
+    required this.title,
+    required this.subtitle,
+    this.trailing,
+    required this.segments,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              SizedBox(width: 26, height: 26, child: Center(child: leading)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: AppTheme.bodyFont(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                        color: c.inkPrimary,
+                        height: 1.24,
+                      ),
+                    ),
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.bodyFont(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w400,
+                        color: c.inkSecondary,
+                        height: 1.25,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              ?trailing,
+            ],
+          ),
+          const SizedBox(height: 9),
+          Padding(
+            padding: const EdgeInsets.only(left: 38),
+            child: SenritsuSegmentedControl<T>(
+              height: 30,
+              borderRadius: 8.5,
+              segments: segments,
+              selected: selected,
+              onChanged: onChanged,
+            ),
           ),
         ],
       ),
@@ -1050,46 +1439,67 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 }
 
-/// Equal-width option chip (stream cache size, data saver mode).
-class _ChoiceChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
+class _ConnectionTrailing extends StatelessWidget {
+  final bool connected;
+  final Color dotColor;
 
-  const _ChoiceChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
+  const _ConnectionTrailing({
+    required this.connected,
+    required this.dotColor,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (connected) ...[
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+        ],
+        Text(
+          connected ? 'Connected' : 'Sign in',
+          style: AppTheme.bodyFont(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+            color: c.inkSecondary,
+          ),
+        ),
+        const SizedBox(width: 3),
+        Icon(ReiconIcons.chevronRight, size: 15, color: c.inkMuted),
+      ],
+    );
+  }
+}
+
+class _InlineAction extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _InlineAction({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         HapticFeedback.selectionClick();
         onTap();
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        margin: const EdgeInsets.symmetric(horizontal: 3),
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected
-              ? c.accentPrimary.withValues(alpha: 0.22)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: selected ? c.accentPrimary : c.cardBorder,
-          ),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: Text(
           label,
-          style: AppTheme.monoFont(
-            fontSize: 11,
+          style: AppTheme.bodyFont(
+            fontSize: 13,
             fontWeight: FontWeight.w600,
-            color: selected ? c.accentPrimary : c.inkSecondary,
+            color: c.accentPrimary,
           ),
         ),
       ),
@@ -1097,63 +1507,39 @@ class _ChoiceChip extends StatelessWidget {
   }
 }
 
-class _ModeTile extends StatelessWidget {
+class _LabeledSlider extends StatelessWidget {
   final String label;
-  final String sub;
-  final IconData icon;
-  final bool selected;
-  final VoidCallback onTap;
+  final double value;
+  final double min;
+  final double max;
+  final ValueChanged<double> onChanged;
 
-  const _ModeTile({
+  const _LabeledSlider({
     required this.label,
-    required this.sub,
-    required this.icon,
-    required this.selected,
-    required this.onTap,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-        decoration: BoxDecoration(
-          color: selected
-              ? c.accentPrimary.withValues(alpha: 0.2)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? c.accentPrimary : c.cardBorder,
+    return Row(
+      children: [
+        SizedBox(
+          width: 40,
+          child: Text(label, style: AppTheme.monoFont(color: c.inkSecondary)),
+        ),
+        Expanded(
+          child: Slider(
+            value: value,
+            min: min,
+            max: max,
+            onChanged: onChanged,
           ),
         ),
-        child: Column(
-          children: [
-            Icon(
-              icon,
-              size: 18,
-              color: selected ? c.accentPrimary : c.inkSecondary,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTheme.bodyFont(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: selected ? c.accentPrimary : c.inkPrimary,
-              ),
-            ),
-            Text(
-              sub,
-              style: AppTheme.monoFont(fontSize: 10, color: c.inkMuted),
-            ),
-          ],
-        ),
-      ),
+      ],
     );
   }
 }
@@ -1178,35 +1564,40 @@ class _PaletteTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
         decoration: BoxDecoration(
           color: selected
-              ? c.accentPrimary.withValues(alpha: 0.18)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(13),
+              ? c.accentPrimary.withValues(alpha: isDark ? 0.16 : 0.12)
+              : c.tonalFill(isDark),
+          borderRadius: BorderRadius.circular(11),
           border: Border.all(
-            color: selected ? c.accentPrimary : c.cardBorder,
+            color: selected
+                ? c.accentPrimary.withValues(alpha: 0.55)
+                : Colors.transparent,
+            width: 1.4,
           ),
         ),
         child: Row(
           children: [
             Container(
-              width: 22,
-              height: 22,
+              width: 24,
+              height: 24,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [swatchA, swatchB],
+                  colors: [swatchA, swatchA, swatchB, swatchB],
+                  stops: const [0.0, 0.5, 0.5, 1.0],
                 ),
                 border: Border.all(
-                  color: selected ? c.accentPrimary : c.cardBorder,
-                  width: 1.2,
+                  color: c.inkPrimary.withValues(alpha: isDark ? 0.18 : 0.16),
+                  width: 1,
                 ),
               ),
             ),
@@ -1222,12 +1613,18 @@ class _PaletteTile extends StatelessWidget {
                     style: AppTheme.bodyFont(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: selected ? c.accentPrimary : c.inkPrimary,
+                      color: c.inkPrimary,
+                      height: 1.18,
                     ),
                   ),
                   Text(
                     jpTag,
-                    style: AppTheme.monoFont(fontSize: 10, color: c.inkMuted),
+                    style: AppTheme.editorialFont(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w500,
+                      color: c.inkMuted,
+                      letterSpacing: 0,
+                    ),
                   ),
                 ],
               ),

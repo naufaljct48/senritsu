@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:reicons/reicons.dart';
 import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
-import 'core/widgets/bounce_tap.dart';
+import 'core/widgets/glass_card.dart';
 import 'data/models/theme_settings.dart';
 import 'features/home/home_screen.dart';
 import 'features/library/library_screen.dart';
@@ -30,7 +30,6 @@ class _TightBouncingScrollPhysics extends BouncingScrollPhysics {
 
   @override
   double frictionFactor(double overscrollFraction) {
-    // Much tighter resistance than default Flutter BouncingScrollPhysics (0.52 * (1-x)^2)
     return 0.18 * math.pow(1 - overscrollFraction, 3);
   }
 }
@@ -115,6 +114,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
       playerControllerProvider.select((s) => s.currentTrack != null),
     );
     final isDark = context.isDarkTheme;
+    final c = context.senritsu;
 
     final bgColors = themeSettings.backgroundStyle == BackgroundStyle.albumFluid
         ? ref.watch(
@@ -135,6 +135,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
           1 => SearchScreen(
               key: const ValueKey('tab_search'),
               initialQuery: _pendingQuickSearch,
+              onInitialQueryConsumed: () => _pendingQuickSearch = null,
             ),
           2 => const LibraryScreen(key: ValueKey('tab_library')),
           _ => const SettingsScreen(key: ValueKey('tab_settings')),
@@ -143,19 +144,41 @@ class _MainShellState extends ConsumerState<_MainShell> {
     final overlayStyle = SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarContrastEnforced: false,
       statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
       statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
       systemNavigationBarIconBrightness:
           isDark ? Brightness.light : Brightness.dark,
     );
 
+    final chromeBg = c.chromeSurface(isDark);
+    final baseTheme = Theme.of(context);
+    final dockClearance =
+        senritsuBottomDockClearance(context, hasTrack: hasTrack);
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
-      child: Scaffold(
+      child: Theme(
+        data: baseTheme.copyWith(
+          snackBarTheme: baseTheme.snackBarTheme.copyWith(
+            insetPadding: EdgeInsets.fromLTRB(
+              16,
+              5,
+              16,
+              math.max(0.0, dockClearance - 8.0),
+            ),
+          ),
+        ),
+        child: Scaffold(
         extendBody: true,
         extendBodyBehindAppBar: true,
+        // Let the keyboard overlay the flush tab bar like native iOS UITabBarController
+        // instead of lifting a gap underneath or bouncing the bar during keyboard transitions.
+        resizeToAvoidBottomInset: false,
         backgroundColor: bgColors.first,
         body: Stack(
+          fit: StackFit.expand,
           children: [
             FluidBackground(
               colors: bgColors,
@@ -165,15 +188,15 @@ class _MainShellState extends ConsumerState<_MainShell> {
               dimOpacity: themeSettings.backgroundDim,
               animate: false,
               child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  // Smooth directional slide + fade transition between bottom nav tabs
                   AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 280),
+                    duration: const Duration(milliseconds: 240),
                     switchInCurve: Curves.easeOutCubic,
                     switchOutCurve: Curves.easeInCubic,
                     transitionBuilder: (child, animation) {
                       final offsetTween = Tween<Offset>(
-                        begin: Offset(movingForward ? 0.045 : -0.045, 0),
+                        begin: Offset(movingForward ? 0.035 : -0.035, 0),
                         end: Offset.zero,
                       );
                       return FadeTransition(
@@ -186,66 +209,64 @@ class _MainShellState extends ConsumerState<_MainShell> {
                     },
                     child: currentScreen(),
                   ),
-                  // Bottom dock subtle fade scrim matching active FluidBackground palette (zero seam!)
+                  // Full-bleed bottom chrome pinned flush to the physical screen edge
+                  // on every device (no outer SafeArea gap; bottom inset lives inside the bar).
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: hasTrack ? 185 : 112,
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              bgColors.last.withValues(alpha: 0.0),
-                              bgColors.last.withValues(alpha: 0.72),
-                              bgColors.last.withValues(alpha: 0.94),
-                            ],
-                            stops: const [0.0, 0.52, 1.0],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: SafeArea(
-                    top: false,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const MiniPlayer(),
-                        _FloatingGlassNavBar(
+                        if (hasTrack)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  chromeBg.withValues(alpha: 0.0),
+                                  chromeBg.withValues(alpha: 0.78),
+                                  chromeBg,
+                                ],
+                                stops: const [0.0, 0.50, 1.0],
+                              ),
+                            ),
+                            child: const MiniPlayer(
+                              margin: EdgeInsets.fromLTRB(10, 6, 10, 8),
+                            ),
+                          ),
+                        DockedGlassTabBar(
                           selectedIndex: _index,
                           onSelected: _selectTab,
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          if (_showSplash)
-            SplashOverlay(
-              onFinished: () => setState(() => _showSplash = false),
-            ),
-        ],
+            if (_showSplash)
+              SplashOverlay(
+                onFinished: () => setState(() => _showSplash = false),
+              ),
+          ],
+        ),
       ),
       ),
     );
   }
 }
 
-class _FloatingGlassNavBar extends StatelessWidget {
+/// Full-width frosted iOS tab bar extending all the way through the bottom
+/// system inset so no gap or bleeding content can appear beneath it.
+class DockedGlassTabBar extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onSelected;
 
-  const _FloatingGlassNavBar({
+  const DockedGlassTabBar({
+    super.key,
     required this.selectedIndex,
     required this.onSelected,
   });
@@ -260,80 +281,76 @@ class _FloatingGlassNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
+    // Use viewPadding so the bar remains flush through the home-indicator zone
+    // and avoids horizontal notch cutouts in landscape even over a keyboard.
+    final viewPad = MediaQuery.viewPaddingOf(context);
+    final bottomPad = math.max(viewPad.bottom, 6.0);
+    final leftPad = math.max(viewPad.left, 4.0);
+    final rightPad = math.max(viewPad.right, 4.0);
 
-    return RepaintBoundary(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(26),
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.2,
+      child: RepaintBoundary(
+        child: ClipRect(
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Container(
-            height: 62,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: c.pillBg,
-              borderRadius: BorderRadius.circular(26),
-              border: Border.all(color: c.cardBorder),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.14),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              width: double.infinity,
+              padding: EdgeInsets.only(
+                top: senritsuTabBarTopPadding,
+                left: leftPad,
+                right: rightPad,
+                bottom: bottomPad,
+              ),
+              decoration: BoxDecoration(
+                color: c.chromeSurface(isDark),
+                border: Border(
+                  top: BorderSide(color: c.hairline, width: 0.6),
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: List.generate(_items.length, (i) {
-                final active = i == selectedIndex;
-                final item = _items[i];
-                return Expanded(
-                  child: BounceTap(
-                    pressedScale: 0.90,
-                    haptic: false,
-                    onTap: () => onSelected(i),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 240),
-                      curve: Curves.easeOutBack,
-                      margin: const EdgeInsets.symmetric(
-                        vertical: 7,
-                        horizontal: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: active
-                            ? c.accentPrimary.withValues(alpha: 0.18)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            active ? item.$2 : item.$1,
-                            size: 20,
-                            color: active ? c.accentPrimary : c.inkMuted,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            item.$3,
-                            style: AppTheme.bodyFont(
-                              fontSize: 10.5,
-                              fontWeight:
-                                  active ? FontWeight.w700 : FontWeight.w500,
-                              color: active ? c.accentPrimary : c.inkMuted,
+              ),
+              child: SizedBox(
+                height: senritsuTabBarContentHeight,
+                child: Row(
+                  children: List.generate(_items.length, (i) {
+                    final active = i == selectedIndex;
+                    final item = _items[i];
+                    final color = active ? c.accentPrimary : c.inkMuted;
+                    return Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => onSelected(i),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              active ? item.$2 : item.$1,
+                              size: 21,
+                              color: color,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 3),
+                            Text(
+                              item.$3,
+                              maxLines: 1,
+                              overflow: TextOverflow.fade,
+                              softWrap: false,
+                              style: AppTheme.bodyFont(
+                                fontSize: 10.5,
+                                fontWeight:
+                                    active ? FontWeight.w600 : FontWeight.w500,
+                                color: color,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
-                );
-              }),
+                    );
+                  }),
+                ),
+              ),
             ),
           ),
         ),
-      ),
       ),
     );
   }

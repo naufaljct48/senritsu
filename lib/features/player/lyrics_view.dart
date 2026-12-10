@@ -20,17 +20,18 @@ int findActiveLyricIndex(List<LyricLine> lines, Duration pos) {
 }
 
 /// Crisp Apple Music-style synced karaoke lyrics view:
-/// - Immediately highlights & scrolls to active line on mount AND after -15s/+15s seeks
-/// - Bright, sharp active line; clean softly dimmed inactive lines (no muddy blur)
-/// - Optional 1-to-1 Romanized reading (Japanese Romaji / Korean / Chinese Pinyin) below each line
+/// - Immediately highlights & scrolls to active line on mount and seeks
+/// - Bright, sharp active line; clearly stepped inactive line opacity (no muddy blur)
+/// - Optional 1-to-1 Romanized reading below each line
 /// - Tap any line to seek immediately
-/// - Listens to the player position itself and rebuilds only when the active line changes
+/// - Listens to player position directly so only line changes rebuild the list
 class SyncedLyricsView extends ConsumerStatefulWidget {
   final LyricsResult lyrics;
   final bool isLoading;
   final ValueChanged<Duration> onSeek;
   final bool showRomanized;
   final VoidCallback? onToggleRomanized;
+  final bool showFloatingRomajiToggle;
 
   const SyncedLyricsView({
     super.key,
@@ -39,6 +40,7 @@ class SyncedLyricsView extends ConsumerStatefulWidget {
     required this.onSeek,
     this.showRomanized = true,
     this.onToggleRomanized,
+    this.showFloatingRomajiToggle = true,
   });
 
   @override
@@ -80,8 +82,6 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
     _syncActiveLine(jumpedFar: false);
   }
 
-  /// Returns true when the active line changed or playback jumped, i.e. the
-  /// list needs a rebuild (which also guarantees the scroll callback a frame).
   bool _syncActiveLine({required bool jumpedFar}) {
     if (!widget.lyrics.hasSynced) return false;
     final idx = findActiveLyricIndex(widget.lyrics.synced, _position);
@@ -171,15 +171,15 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
             color: active
                 ? c.accentPrimary.withValues(alpha: 0.22)
                 : c.pillBg.withValues(alpha: 0.85),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active ? c.accentPrimary : c.cardBorder,
+              color: active ? c.accentPrimary : c.hairline,
             ),
           ),
           child: Text(
-            active ? 'あ→A  Romaji' : 'あ→A  Off',
-            style: AppTheme.monoFont(
-              fontSize: 10.5,
+            active ? 'Romaji' : 'Romaji off',
+            style: AppTheme.bodyFont(
+              fontSize: 11.5,
               fontWeight: FontWeight.w600,
               color: active ? c.accentPrimary : c.inkSecondary,
             ),
@@ -192,6 +192,9 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final showFloating = widget.showFloatingRomajiToggle &&
+        widget.lyrics.hasAnyRomanized &&
+        widget.onToggleRomanized != null;
 
     if (widget.isLoading) {
       return Center(
@@ -225,9 +228,9 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
             children: [
               Text(
                 '無言',
-                style: AppTheme.displayFont(
-                  fontSize: 34,
-                  color: c.inkMuted.withValues(alpha: 0.45),
+                style: AppTheme.editorialFont(
+                  fontSize: 36,
+                  color: c.inkMuted.withValues(alpha: 0.42),
                 ),
               ),
               const SizedBox(height: 10),
@@ -249,19 +252,32 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
               : widget.lyrics.plain!;
       return Stack(
         children: [
-          SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 42, 24, 24),
-            child: Text(
-              textToShow,
-              style: AppTheme.bodyFont(
-                fontSize: 16.5,
-                height: 1.72,
-                color: c.inkPrimary.withValues(alpha: 0.88),
+          ShaderMask(
+            shaderCallback: (bounds) => const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                Colors.white,
+                Colors.white,
+                Colors.transparent,
+              ],
+              stops: [0.0, 0.06, 0.90, 1.0],
+            ).createShader(bounds),
+            blendMode: BlendMode.dstIn,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(26, showFloating ? 44 : 24, 26, 40),
+              child: Text(
+                textToShow,
+                style: AppTheme.bodyFont(
+                  fontSize: 16,
+                  height: 1.75,
+                  color: c.inkPrimary.withValues(alpha: 0.90),
+                ),
               ),
             ),
           ),
-          if (widget.lyrics.hasAnyRomanized && widget.onToggleRomanized != null)
-            _buildRomajiBadge(context),
+          if (showFloating) _buildRomajiBadge(context),
         ],
       );
     }
@@ -284,12 +300,12 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                 Colors.white,
                 Colors.transparent,
               ],
-              stops: [0.0, 0.10, 0.88, 1.0],
+              stops: [0.0, 0.09, 0.87, 1.0],
             ).createShader(bounds),
             blendMode: BlendMode.dstIn,
             child: ListView.builder(
               controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(24, 52, 24, 120),
+              padding: EdgeInsets.fromLTRB(26, showFloating ? 52 : 28, 26, 128),
               itemCount: lines.length,
               itemBuilder: (context, index) {
                 final line = lines[index];
@@ -301,30 +317,28 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                     line.romanized != null &&
                     line.romanized!.isNotEmpty;
                 final opacity =
-                    isActive ? 1.0 : (distance == 1 ? 0.56 : 0.36);
+                    isActive ? 1.0 : (distance == 1 ? 0.50 : 0.27);
                 final lineStyle = AppTheme.displayFont(
-                  fontSize: isActive ? 22 : 18.5,
+                  fontSize: isActive ? 21 : 17.5,
                   fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                  height: 1.35,
+                  height: 1.38,
                   color: isActive ? c.inkPrimary : c.inkSecondary,
                 );
                 final romStyle = showRomLine
                     ? AppTheme.bodyFont(
-                        fontSize: isActive ? 14 : 12.5,
+                        fontSize: isActive ? 13.5 : 12,
                         fontWeight:
-                            isActive ? FontWeight.w600 : FontWeight.w400,
-                        height: 1.32,
+                            isActive ? FontWeight.w500 : FontWeight.w400,
+                        height: 1.34,
                         color: isActive
-                            ? c.accentPrimary.withValues(alpha: 0.94)
+                            ? c.accentPrimary.withValues(alpha: 0.95)
                             : c.inkMuted,
                       )
                     : null;
 
-                // Fades through the text color alpha instead of an Opacity
-                // widget so dimmed lines don't each need an offscreen layer.
                 final textWidget = TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: opacity, end: opacity),
-                  duration: const Duration(milliseconds: 280),
+                  duration: const Duration(milliseconds: 260),
                   builder: (context, o, _) => Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -350,11 +364,11 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
                     widget.onSeek(line.timestamp);
                   },
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
                     child: AnimatedScale(
-                      scale: isActive ? 1.02 : 0.97,
+                      scale: isActive ? 1.0 : 0.97,
                       alignment: Alignment.centerLeft,
-                      duration: const Duration(milliseconds: 280),
+                      duration: const Duration(milliseconds: 260),
                       curve: Curves.easeOutCubic,
                       child: textWidget,
                     ),
@@ -364,8 +378,7 @@ class _SyncedLyricsViewState extends ConsumerState<SyncedLyricsView> {
             ),
           ),
         ),
-        if (widget.lyrics.hasAnyRomanized && widget.onToggleRomanized != null)
-          _buildRomajiBadge(context),
+        if (showFloating) _buildRomajiBadge(context),
       ],
     );
   }

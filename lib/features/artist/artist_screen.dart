@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -59,277 +60,391 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
     final bannerArt = widget.heroArtworkUrl ??
         (_tracks.isNotEmpty ? _tracks.first.artworkUrl : null);
     final albumEntries = _albums.entries.take(10).toList();
+    final topInset = MediaQuery.paddingOf(context).top;
+    const expandedHeight = 290.0;
 
     return Scaffold(
       backgroundColor: c.baseBg,
       body: Stack(
         children: [
           CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            expandedHeight: 270,
-            pinned: true,
-            backgroundColor: c.baseBg,
-            leading: IconButton(
-              icon: Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: c.pillBg.withValues(alpha: 0.72),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(ReiconIcons.chevronLeft, color: c.inkPrimary, size: 20),
-              ),
-              onPressed: () => Navigator.of(context).maybePop(),
-            ),
-            flexibleSpace: FlexibleSpaceBar(
-              titlePadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-              title: Text(
-                widget.artistName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTheme.displayFont(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: c.inkPrimary,
-                ),
-              ),
-              background: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (bannerArt != null && bannerArt.isNotEmpty)
-                    CachedNetworkImage(
-                      imageUrl: bannerArt,
-                      fit: BoxFit.cover,
-                      memCacheWidth: 800,
-                    )
-                  else
-                    Container(color: c.accentPrimary.withValues(alpha: 0.2)),
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          c.baseBg.withValues(alpha: 0.18),
-                          c.baseBg.withValues(alpha: 0.60),
-                          c.baseBg,
-                        ],
-                        stops: const [0.0, 0.58, 1.0],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Action buttons (Play All + Shuffle)
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-            sliver: SliverToBoxAdapter(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: BounceTap(
-                      onTap: _tracks.isEmpty
-                          ? null
-                          : () {
-                              HapticFeedback.lightImpact();
-                              ref
-                                  .read(playerControllerProvider.notifier)
-                                  .playTrack(_tracks.first, contextQueue: _tracks);
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        decoration: BoxDecoration(
-                          color: c.accentPrimary,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.play_arrow_rounded,
-                              color: context.isDarkTheme
-                                  ? const Color(0xFF141620)
-                                  : Colors.white,
-                              size: 22,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Play All',
-                              style: AppTheme.bodyFont(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: context.isDarkTheme
-                                    ? const Color(0xFF141620)
-                                    : Colors.white,
+            slivers: [
+              SliverAppBar(
+                expandedHeight: expandedHeight,
+                pinned: true,
+                backgroundColor: c.baseBg,
+                surfaceTintColor: Colors.transparent,
+                leadingWidth: 58,
+                leading: Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => Navigator.of(context).maybePop(),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Center(
+                        child: RepaintBoundary(
+                          child: ClipOval(
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                              child: Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.34),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  ReiconIcons.chevronLeft,
+                                  color: Colors.white,
+                                  size: 20,
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: BounceTap(
-                      onTap: _tracks.isEmpty
-                          ? null
-                          : () {
-                              HapticFeedback.lightImpact();
-                              final shuffled = List<Track>.from(_tracks)..shuffle();
-                              ref
-                                  .read(playerControllerProvider.notifier)
-                                  .playTrack(shuffled.first, contextQueue: shuffled);
-                            },
-                      child: GlassCard(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        borderRadius: 16,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(ReiconIcons.shuffle,
-                                size: 18, color: c.inkPrimary),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Shuffle',
-                              style: AppTheme.bodyFont(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: c.inkPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          if (_loading)
-            const SliverFillRemaining(
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2.2)),
-            )
-          else ...[
-            if (albumEntries.isNotEmpty) ...[
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                sliver: SliverToBoxAdapter(
-                  child: Text(
-                    'Albums & Singles',
-                    style: AppTheme.displayFont(fontSize: 19, color: c.inkPrimary),
-                  ),
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: SizedBox(
-                  height: 196,
-                  child: ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    scrollDirection: Axis.horizontal,
-                    itemCount: albumEntries.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 14),
-                    itemBuilder: (context, index) {
-                      final entry = albumEntries[index];
-                      final firstTrack = entry.value.first;
-                      return BounceTap(
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => AlbumScreen(
-                              albumTitle: entry.key,
-                              artistName: widget.artistName,
-                              artworkUrl: firstTrack.artworkUrl,
-                              initialTracks: entry.value,
                             ),
                           ),
                         ),
-                        child: SizedBox(
-                          width: 140,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              TrackArtwork(
-                                url: firstTrack.artworkUrl,
-                                size: 140,
-                                borderRadius: 18,
+                      ),
+                    ),
+                  ),
+                ),
+                flexibleSpace: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final minH = kToolbarHeight + topInset;
+                    final maxH = expandedHeight + topInset;
+                    final t = ((constraints.maxHeight - minH) / (maxH - minH))
+                        .clamp(0.0, 1.0);
+                    final startPad = lerpDouble(58, 20, t)!;
+                    final bottomPad = lerpDouble(14, 12, t)!;
+
+                    return FlexibleSpaceBar(
+                      titlePadding: EdgeInsetsDirectional.only(
+                        start: startPad,
+                        end: 20,
+                        bottom: bottomPad,
+                      ),
+                      expandedTitleScale: 1.5,
+                      title: Text(
+                        widget.artistName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.editorialFont(
+                          fontSize: 21,
+                          fontWeight: FontWeight.w700,
+                          color: c.inkPrimary,
+                          height: 1.1,
+                        ),
+                      ),
+                      background: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (bannerArt != null && bannerArt.isNotEmpty)
+                            CachedNetworkImage(
+                              imageUrl: bannerArt,
+                              fit: BoxFit.cover,
+                              alignment: Alignment.topCenter,
+                              memCacheWidth: 800,
+                            )
+                          else
+                            Container(
+                              color: c.accentPrimary.withValues(alpha: 0.2),
+                            ),
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: isDark
+                                    ? [
+                                        Colors.black.withValues(alpha: 0.30),
+                                        c.baseBg.withValues(alpha: 0.14),
+                                        c.baseBg.withValues(alpha: 0.72),
+                                        c.baseBg,
+                                      ]
+                                    : [
+                                        Colors.black.withValues(alpha: 0.22),
+                                        c.baseBg.withValues(alpha: 0.16),
+                                        c.baseBg.withValues(alpha: 0.84),
+                                        c.baseBg,
+                                      ],
+                                stops: const [0.0, 0.34, 0.72, 1.0],
                               ),
-                              const SizedBox(height: 8),
-                              Text(
-                                entry.key,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTheme.bodyFont(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                sliver: SliverToBoxAdapter(
+                  child: Row(
+                    children: [
+                      const BrandSourceIcon(
+                        source: TrackSource.youtubeMusic,
+                        size: 12.5,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        'YouTube Music · Keeps list order',
+                        style: AppTheme.bodyFont(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w400,
+                          color: c.inkSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // 46pt solid Play + borderless tonal Shuffle
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                sliver: SliverToBoxAdapter(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: BounceTap(
+                          pressedScale: 0.96,
+                          onTap: _tracks.isEmpty
+                              ? null
+                              : () {
+                                  HapticFeedback.lightImpact();
+                                  ref
+                                      .read(playerControllerProvider.notifier)
+                                      .playTrack(
+                                        _tracks.first,
+                                        contextQueue: _tracks,
+                                      );
+                                },
+                          child: Container(
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: c.accentPrimary,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.play_arrow_rounded,
+                                  color: c.onAccent(isDark),
+                                  size: 22,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'Play',
+                                  style: AppTheme.bodyFont(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.onAccent(isDark),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: BounceTap(
+                          pressedScale: 0.96,
+                          onTap: _tracks.isEmpty
+                              ? null
+                              : () {
+                                  HapticFeedback.lightImpact();
+                                  final shuffled = List<Track>.from(_tracks)
+                                    ..shuffle();
+                                  ref
+                                      .read(playerControllerProvider.notifier)
+                                      .playTrack(
+                                        shuffled.first,
+                                        contextQueue: shuffled,
+                                      );
+                                },
+                          child: Container(
+                            height: 46,
+                            decoration: BoxDecoration(
+                              color: c.tonalFill(isDark),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  ReiconIcons.shuffle,
+                                  size: 17,
                                   color: c.inkPrimary,
                                 ),
-                              ),
-                              Text(
-                                '${entry.value.length} track${entry.value.length > 1 ? 's' : ''}',
-                                style: AppTheme.monoFont(
-                                  fontSize: 11,
-                                  color: c.inkMuted,
+                                const SizedBox(width: 7),
+                                Text(
+                                  'Shuffle',
+                                  style: AppTheme.bodyFont(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.inkPrimary,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              if (_loading)
+                SliverFillRemaining(
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: c.accentPrimary,
+                    ),
+                  ),
+                )
+              else ...[
+                if (albumEntries.isNotEmpty) ...[
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 2, 20, 11),
+                    sliver: SliverToBoxAdapter(
+                      child: Text(
+                        'Albums & Singles',
+                        style: AppTheme.editorialFont(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: c.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: senritsuCarouselHeight(context),
+                      child: ListView.separated(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        scrollDirection: Axis.horizontal,
+                        itemCount: albumEntries.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 12),
+                        itemBuilder: (context, index) {
+                          final entry = albumEntries[index];
+                          final firstTrack = entry.value.first;
+                          final count = entry.value.length;
+                          return MediaQuery.withClampedTextScaling(
+                            maxScaleFactor: 1.35,
+                            child: BounceTap(
+                              pressedScale: 0.95,
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => AlbumScreen(
+                                    albumTitle: entry.key,
+                                    artistName: widget.artistName,
+                                    artworkUrl: firstTrack.artworkUrl,
+                                    initialTracks: entry.value,
+                                  ),
+                                ),
+                              ),
+                              child: SizedBox(
+                                width: 132,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    TrackArtwork(
+                                      url: firstTrack.artworkUrl,
+                                      size: 132,
+                                      borderRadius: 10,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      entry.key,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTheme.bodyFont(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.inkPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      count == 1
+                                          ? 'Single · 1 track'
+                                          : '$count tracks',
+                                      style: AppTheme.bodyFont(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w400,
+                                        color: c.inkSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 6),
+                  sliver: SliverToBoxAdapter(
+                    child: Text(
+                      'Top Songs',
+                      style: AppTheme.editorialFont(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: c.inkPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  sliver: SliverList.separated(
+                    itemCount: _tracks.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 0.8,
+                      thickness: 0.8,
+                      indent: TrackListTile.dividerIndent,
+                      color: c.hairline,
+                    ),
+                    itemBuilder: (context, index) {
+                      final track = _tracks[index];
+                      return TrackListTile(
+                        track: track,
+                        onTap: () => ref
+                            .read(playerControllerProvider.notifier)
+                            .playTrack(track, contextQueue: _tracks),
                       );
                     },
                   ),
                 ),
-              ),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: senritsuBottomDockClearance(
+                      context,
+                      hasTrack: hasTrack,
+                      includeTabBar: false,
+                    ),
+                  ),
+                ),
+              ],
             ],
-
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-              sliver: SliverToBoxAdapter(
-                child: Text(
-                  'Top Songs',
-                  style: AppTheme.displayFont(fontSize: 19, color: c.inkPrimary),
-                ),
-              ),
-            ),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              sliver: SliverList.separated(
-                itemCount: _tracks.length,
-                separatorBuilder: (_, _) => Divider(
-                  height: 1,
-                  indent: 69,
-                  color: c.cardBorder.withValues(alpha: 0.45),
-                ),
-                itemBuilder: (context, index) {
-                  final track = _tracks[index];
-                  return TrackListTile(
-                    track: track,
-                    onTap: () => ref
-                        .read(playerControllerProvider.notifier)
-                        .playTrack(track, contextQueue: _tracks),
-                  );
-                },
-              ),
-            ),
-            const SliverToBoxAdapter(child: SizedBox(height: 112)),
-          ],
-        ],
-      ),
-          const Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              child: MiniPlayer(),
-            ),
           ),
+          const PushedMiniPlayerDock(),
         ],
       ),
     );

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,7 +11,12 @@ import '../../state/romanization_controller.dart';
 import 'full_player_sheet.dart';
 
 class MiniPlayer extends ConsumerWidget {
-  const MiniPlayer({super.key});
+  final EdgeInsetsGeometry margin;
+
+  const MiniPlayer({
+    super.key,
+    this.margin = const EdgeInsets.fromLTRB(10, 6, 10, 8),
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -22,13 +28,16 @@ class MiniPlayer extends ConsumerWidget {
     if (track == null) return const SizedBox.shrink();
 
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     final romanizedTitle = watchRomanizedTitle(
       ref,
       track.title,
       contextHint: track.artist,
     );
 
-    return RepaintBoundary(
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.2,
+      child: RepaintBoundary(
       child: GestureDetector(
         onTap: () {
           HapticFeedback.lightImpact();
@@ -41,119 +50,192 @@ class MiniPlayer extends ConsumerWidget {
           }
         },
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: c.pillBg,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: c.cardBorder),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.14),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
+          padding: margin,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.10),
+                  blurRadius: isDark ? 18 : 14,
+                  offset: const Offset(0, 6),
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-                      child: Row(
-                        children: [
-                          TrackArtwork(
-                            url: track.artworkUrl,
-                            size: 44,
-                            borderRadius: 12,
-                            heroTag: 'senritsu_active_artwork',
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  track.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTheme.bodyFont(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: c.inkPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  isResolving
-                                      ? 'Preparing audio...'
-                                      : (romanizedTitle != null
-                                          ? '$romanizedTitle • ${track.artist}'
-                                          : track.artist),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTheme.bodyFont(
-                                    fontSize: 11.5,
-                                    color: c.inkSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (isResolving || isBuffering)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              child: SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: c.accentPrimary,
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                child: Container(
+                  height: senritsuMiniPlayerHeight,
+                  decoration: BoxDecoration(
+                    color: c.miniSurface(isDark),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: c.hairline, width: 0.8),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 4, 2),
+                          child: Row(
+                            children: [
+                              TrackArtwork(
+                                url: track.artworkUrl,
+                                size: 38,
+                                borderRadius: 8,
+                                heroTag: 'senritsu_active_artwork',
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      track.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTheme.bodyFont(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: c.inkPrimary,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1.5),
+                                    Text(
+                                      isResolving
+                                          ? 'Preparing audio...'
+                                          : (romanizedTitle != null
+                                              ? '$romanizedTitle · ${track.artist}'
+                                              : track.artist),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTheme.bodyFont(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w400,
+                                        color: c.inkSecondary,
+                                        height: 1.2,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            )
-                          else
-                            IconButton(
-                              icon: Icon(
-                                isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                size: 26,
-                                color: c.inkPrimary,
+                              if (isResolving || isBuffering)
+                                SizedBox(
+                                  width: 40,
+                                  height: 44,
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 17,
+                                      height: 17,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: c.accentPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                SizedBox(
+                                  width: 40,
+                                  height: 44,
+                                  child: IconButton(
+                                    padding: EdgeInsets.zero,
+                                    icon: Icon(
+                                      isPlaying
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 25,
+                                      color: c.inkPrimary,
+                                    ),
+                                    onPressed: () {
+                                      HapticFeedback.lightImpact();
+                                      ref
+                                          .read(playerControllerProvider.notifier)
+                                          .togglePlayPause();
+                                    },
+                                  ),
+                                ),
+                              SizedBox(
+                                width: 38,
+                                height: 44,
+                                child: IconButton(
+                                  padding: EdgeInsets.zero,
+                                  icon: Icon(
+                                    ReiconFilledIcons.skipNext,
+                                    size: 18,
+                                    color: c.inkPrimary.withValues(alpha: 0.86),
+                                  ),
+                                  onPressed: () {
+                                    HapticFeedback.selectionClick();
+                                    ref
+                                        .read(playerControllerProvider.notifier)
+                                        .skipToNext();
+                                  },
+                                ),
                               ),
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                ref
-                                    .read(playerControllerProvider.notifier)
-                                    .togglePlayPause();
-                              },
-                            ),
-                          IconButton(
-                            icon: Icon(
-                              ReiconFilledIcons.skipNext,
-                              size: 19,
-                              color: c.inkSecondary,
-                            ),
-                            onPressed: () {
-                              HapticFeedback.selectionClick();
-                              ref
-                                  .read(playerControllerProvider.notifier)
-                                  .skipToNext();
-                            },
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                    const _MiniPlayerProgressBar(),
-                  ],
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: _MiniPlayerProgressBar(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+/// Bottom-pinned mini player dock for pushed detail routes (Artist, Album, Playlists)
+/// with a flush bottom fade gradient covering the home-indicator safe area.
+class PushedMiniPlayerDock extends ConsumerWidget {
+  const PushedMiniPlayerDock({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
+    if (!hasTrack) return const SizedBox.shrink();
+
+    final c = context.senritsu;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              c.baseBg.withValues(alpha: 0.0),
+              c.baseBg.withValues(alpha: 0.86),
+              c.baseBg,
+            ],
+            stops: const [0.0, 0.45, 1.0],
+          ),
+        ),
+        child: MiniPlayer(
+          margin: EdgeInsets.fromLTRB(
+            10,
+            8,
+            10,
+            math.max(safeBottom, 10.0),
           ),
         ),
       ),
@@ -161,14 +243,13 @@ class MiniPlayer extends ConsumerWidget {
   }
 }
 
-/// Isolated 2.2px progress bar so position ticks never rebuild MiniPlayer's BackdropFilter/artwork.
+/// Isolated 2px edge progress bar so ticks never rebuild MiniPlayer's blur/artwork.
 class _MiniPlayerProgressBar extends ConsumerWidget {
   const _MiniPlayerProgressBar();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.senritsu;
-    // Whole seconds are plenty of resolution for a ~2 px bar.
     final (positionSec, duration) = ref.watch(
       playerControllerProvider.select(
         (s) => (s.position.inSeconds, s.duration),
@@ -181,8 +262,8 @@ class _MiniPlayerProgressBar extends ConsumerWidget {
     return RepaintBoundary(
       child: LinearProgressIndicator(
         value: progress,
-        minHeight: 2.2,
-        backgroundColor: c.inkMuted.withValues(alpha: 0.14),
+        minHeight: 2,
+        backgroundColor: c.hairline,
         valueColor: AlwaysStoppedAnimation<Color>(c.accentPrimary),
       ),
     );

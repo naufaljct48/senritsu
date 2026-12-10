@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,8 +19,13 @@ enum _SearchFilter { all, ytMusic, spotify }
 
 class SearchScreen extends ConsumerStatefulWidget {
   final String? initialQuery;
+  final VoidCallback? onInitialQueryConsumed;
 
-  const SearchScreen({super.key, this.initialQuery});
+  const SearchScreen({
+    super.key,
+    this.initialQuery,
+    this.onInitialQueryConsumed,
+  });
 
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
@@ -36,13 +42,28 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   String? _resultsQuery;
 
   @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialQuery;
+    if (initial != null && initial.isNotEmpty) {
+      _controller.text = initial;
+      widget.onInitialQueryConsumed?.call();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _performSearch(initial);
+      });
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant SearchScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialQuery != null &&
         widget.initialQuery != oldWidget.initialQuery &&
         widget.initialQuery!.isNotEmpty) {
-      _controller.text = widget.initialQuery!;
-      _performSearch(widget.initialQuery!);
+      final query = widget.initialQuery!;
+      _controller.text = query;
+      widget.onInitialQueryConsumed?.call();
+      _performSearch(query);
     }
   }
 
@@ -169,6 +190,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     final spConnected = ref.watch(
       libraryControllerProvider.select((s) => s.spotifyConnected),
     );
@@ -182,42 +204,67 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Search',
-                  style: AppTheme.displayFont(fontSize: 28, color: c.inkPrimary),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      'Search',
+                      style: AppTheme.editorialFont(
+                        fontSize: 31,
+                        fontWeight: FontWeight.w700,
+                        color: c.inkPrimary,
+                        height: 1.08,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (_results.isNotEmpty && !_isLoading)
+                      Text(
+                        '${_results.length} result${_results.length == 1 ? '' : 's'}',
+                        style: AppTheme.monoFont(
+                          fontSize: 11,
+                          color: c.inkMuted,
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 12),
-                GlassCard(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                  borderRadius: 16,
+                // Borderless 40pt filled iOS search field
+                Container(
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: c.fieldFill(isDark),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Icon(
                         ReiconIcons.search,
-                        size: 19,
-                        color: c.accentPrimary,
+                        size: 17,
+                        color: c.inkMuted,
                       ),
-                      const SizedBox(width: 11),
+                      const SizedBox(width: 9),
                       Expanded(
                         child: TextField(
                           controller: _controller,
                           textInputAction: TextInputAction.search,
+                          cursorColor: c.accentPrimary,
                           style: AppTheme.bodyFont(
                             color: c.inkPrimary,
                             fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
                             height: 1.2,
                           ),
                           onChanged: (val) {
                             setState(() {
                               _detectedSpotifyLink =
                                   SpotifyService.parseSpotifyUrl(val);
-                              // Emptying the field by hand brings the
-                              // history back, like the clear button does.
                               if (val.isEmpty) {
                                 _results = [];
                                 _statusMessage = null;
@@ -226,20 +273,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           },
                           onSubmitted: _performSearch,
                           decoration: InputDecoration.collapsed(
-                            hintText: 'Search tracks, artists, or paste a Spotify link...',
+                            hintText: 'Tracks, artists, or Spotify link...',
                             hintStyle: AppTheme.bodyFont(
                               color: c.inkMuted,
-                              fontSize: 13.5,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w400,
                               height: 1.2,
                             ),
                           ),
                         ),
                       ),
                       if (_controller.text.isNotEmpty) ...[
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTap: () {
+                            HapticFeedback.selectionClick();
                             _controller.clear();
                             setState(() {
                               _results = [];
@@ -248,11 +297,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             });
                           },
                           child: Padding(
-                            padding: const EdgeInsets.all(2),
-                            child: Icon(
-                              ReiconIcons.x,
-                              size: 17,
-                              color: c.inkMuted,
+                            padding: const EdgeInsets.all(4),
+                            child: Container(
+                              width: 18,
+                              height: 18,
+                              decoration: BoxDecoration(
+                                color: c.inkMuted.withValues(alpha: 0.36),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 12,
+                                color: c.baseBg,
+                              ),
                             ),
                           ),
                         ),
@@ -260,27 +317,57 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    _FilterChip(
-                      label: 'All',
-                      selected: _filter == _SearchFilter.all,
-                      onTap: () => _setFilter(_SearchFilter.all),
+                const SizedBox(height: 10),
+                // Full-width iOS segmented control with official brand icons
+                SenritsuSegmentedControl<_SearchFilter>(
+                  height: 34,
+                  selected: _filter,
+                  onChanged: _setFilter,
+                  segments: [
+                    const SenritsuSegment(
+                      value: _SearchFilter.all,
+                      child: Text('All'),
                     ),
-                    const SizedBox(width: 8),
-                    _FilterChip(
-                      label: 'YT Music',
-                      brandSource: TrackSource.youtubeMusic,
-                      selected: _filter == _SearchFilter.ytMusic,
-                      onTap: () => _setFilter(_SearchFilter.ytMusic),
+                    const SenritsuSegment(
+                      value: _SearchFilter.ytMusic,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          BrandSourceIcon(
+                            source: TrackSource.youtubeMusic,
+                            size: 13.5,
+                          ),
+                          SizedBox(width: 5.5),
+                          Text('YT Music'),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    _FilterChip(
-                      label: spConnected ? 'Spotify ✓' : 'Spotify',
-                      brandSource: TrackSource.spotify,
-                      selected: _filter == _SearchFilter.spotify,
-                      onTap: () => _setFilter(_SearchFilter.spotify),
+                    SenritsuSegment(
+                      value: _SearchFilter.spotify,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const BrandSourceIcon(
+                            source: TrackSource.spotify,
+                            size: 13.5,
+                          ),
+                          const SizedBox(width: 5.5),
+                          const Text('Spotify'),
+                          if (spConnected) ...[
+                            const SizedBox(width: 5),
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF1ED760)
+                                    : const Color(0xFF1A9E4A),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -291,27 +378,44 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           if (_detectedSpotifyLink != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: GlassCard(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                onTap: () => _handleSpotifyUrl(_detectedSpotifyLink!),
-                child: Row(
-                  children: [
-                    Icon(ReiconIcons.sparkles, color: c.spotifyGreen, size: 18),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _detectedSpotifyLink!.type == 'playlist'
-                            ? 'Spotify playlist link detected — tap to import.'
-                            : 'Spotify track link detected — tap to load & play.',
-                        style: AppTheme.bodyFont(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: c.inkPrimary,
-                        ),
-                      ),
+              child: Material(
+                color: c.tonalFill(isDark),
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _handleSpotifyUrl(_detectedSpotifyLink!),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
                     ),
-                    Icon(ReiconIcons.arrowRight, size: 17, color: c.spotifyGreen),
-                  ],
+                    child: Row(
+                      children: [
+                        const BrandSourceIcon(
+                          source: TrackSource.spotify,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _detectedSpotifyLink!.type == 'playlist'
+                                ? 'Spotify playlist detected — tap to import.'
+                                : 'Spotify track detected — tap to load & play.',
+                            style: AppTheme.bodyFont(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: c.inkPrimary,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          ReiconIcons.arrowRight,
+                          size: 16,
+                          color: c.spotifyGreen,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -333,105 +437,130 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       color: c.accentPrimary,
                     ),
                   )
-                : _results.isEmpty && _controller.text.isEmpty && history.isNotEmpty
+                : _results.isEmpty &&
+                        _controller.text.isEmpty &&
+                        history.isNotEmpty
                     ? _buildHistory(history)
                     : _results.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(32, 0, 32, 120),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '探す',
-                                style: AppTheme.displayFont(
-                                  fontSize: 34,
-                                  color: c.inkMuted.withValues(alpha: 0.4),
-                                ),
+                        ? Center(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(32, 0, 32, 120),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '探す',
+                                    style: AppTheme.editorialFont(
+                                      fontSize: 36,
+                                      color: c.inkMuted.withValues(alpha: 0.38),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'Search YT Music or Spotify, or paste a Spotify track or playlist link above.',
+                                    textAlign: TextAlign.center,
+                                    style: AppTheme.bodyFont(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w400,
+                                      color: c.inkSecondary,
+                                      height: 1.5,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Search YT Music / Spotify, or paste a Spotify track or playlist link above.',
-                                textAlign: TextAlign.center,
-                                style: AppTheme.bodyFont(
-                                  fontSize: 13,
-                                  color: c.inkSecondary,
-                                  height: 1.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : ListView.separated(
-                        padding: _listPadding(),
-                        itemCount: _results.length,
-                        separatorBuilder: _divider,
-                        itemBuilder: (context, index) {
-                          final track = _results[index];
-                          return TrackListTile(
-                            track: track,
-                            onTap: () {
-                              ref
-                                  .read(playerControllerProvider.notifier)
-                                  .playTrack(track);
-                              unawaited(ref
-                                  .read(libraryControllerProvider.notifier)
-                                  .recordSearchPick(track,
-                                      fromQuery: _resultsQuery));
-                            },
+                            ),
                           )
-                              .animate(delay: (index.clamp(0, 8) * 30).ms)
-                              .fadeIn(duration: 240.ms)
-                              .slideY(begin: 0.04, end: 0);
-                        },
-                      ),
+                        : ListView.separated(
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            padding: _listPadding(context),
+                            itemCount: _results.length,
+                            separatorBuilder: _divider,
+                            itemBuilder: (context, index) {
+                              final track = _results[index];
+                              return TrackListTile(
+                                track: track,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 7,
+                                  horizontal: 8,
+                                ),
+                                onTap: () {
+                                  ref
+                                      .read(playerControllerProvider.notifier)
+                                      .playTrack(track);
+                                  unawaited(
+                                    ref
+                                        .read(
+                                          libraryControllerProvider.notifier,
+                                        )
+                                        .recordSearchPick(
+                                          track,
+                                          fromQuery: _resultsQuery,
+                                        ),
+                                  );
+                                },
+                              )
+                                  .animate(delay: (index.clamp(0, 7) * 24).ms)
+                                  .fadeIn(duration: 210.ms);
+                            },
+                          ),
           ),
         ],
       ),
     );
   }
 
-  // Keeps the last row clear of the mini player and navigation bar.
-  EdgeInsets _listPadding() => EdgeInsets.fromLTRB(
-        20,
-        4,
-        20,
-        ref.watch(playerControllerProvider.select((s) => s.currentTrack != null))
-            ? 168
-            : 102,
-      );
+  EdgeInsets _listPadding(BuildContext context) {
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
+    final dock = senritsuBottomDockClearance(context, hasTrack: hasTrack);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom + 20.0;
+    return EdgeInsets.fromLTRB(12, 2, 12, math.max(dock, keyboard));
+  }
 
   Widget _divider(BuildContext context, int _) => Divider(
-        height: 1,
-        indent: 69,
-        color: context.senritsu.cardBorder.withValues(alpha: 0.5),
+        height: 0.8,
+        thickness: 0.8,
+        indent: TrackListTile.dividerIndent + 4,
+        endIndent: 8,
+        color: context.senritsu.hairline,
       );
 
   Widget _buildHistory(List<SearchHistoryEntry> history) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     final library = ref.read(libraryControllerProvider.notifier);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
+          padding: const EdgeInsets.fromLTRB(20, 4, 14, 2),
           child: Row(
             children: [
               Text(
                 'Recent Searches',
-                style: AppTheme.displayFont(fontSize: 20, color: c.inkPrimary),
+                style: AppTheme.editorialFont(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: c.inkPrimary,
+                ),
               ),
               const Spacer(),
               TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: c.inkSecondary,
+                ),
                 onPressed: library.clearSearchHistory,
                 child: Text(
                   'Clear',
                   style: AppTheme.bodyFont(
                     fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: c.ytCoral,
+                    fontWeight: FontWeight.w500,
+                    color: c.inkSecondary,
                   ),
                 ),
               ),
@@ -440,14 +569,65 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ),
         Expanded(
           child: ListView.separated(
-            padding: _listPadding(),
-            itemCount: history.length,
-            separatorBuilder: _divider,
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: _listPadding(context),
+            itemCount: history.length + 1,
+            separatorBuilder: (context, index) => index < history.length - 1
+                ? _divider(context, index)
+                : const SizedBox(height: 16),
             itemBuilder: (context, index) {
+              if (index == history.length) {
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.tonalFill(isDark),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        const BrandSourceIcon(
+                          source: TrackSource.spotify,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Text(
+                            'Paste any Spotify track or playlist link above to open or import it directly.',
+                            style: AppTheme.bodyFont(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w400,
+                              color: c.inkSecondary,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
               final entry = history[index];
               final row = switch (entry) {
                 TrackHistoryEntry(:final track) => TrackListTile(
                     track: track,
+                    subtitleSuffix: 'Starts radio',
+                    showDuration: false,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 7,
+                      horizontal: 8,
+                    ),
+                    trailingOverride: IconButton(
+                      onPressed: () =>
+                          library.removeSearchHistoryEntry(entry.key),
+                      visualDensity: VisualDensity.compact,
+                      tooltip: 'Remove',
+                      icon: Icon(ReiconIcons.x, size: 16, color: c.inkMuted),
+                    ),
                     onTap: () {
                       ref
                           .read(playerControllerProvider.notifier)
@@ -482,7 +662,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   void _setFilter(_SearchFilter next) {
-    HapticFeedback.selectionClick();
     setState(() => _filter = next);
     if (_controller.text.trim().isNotEmpty) {
       _performSearch(_controller.text);
@@ -504,88 +683,50 @@ class _QueryHistoryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.senritsu;
+    final isDark = context.isDarkTheme;
     return InkWell(
       onTap: () {
         HapticFeedback.selectionClick();
         onTap();
       },
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(12),
       child: Padding(
-        // Same box as a TrackListTile row so both kinds share one rhythm.
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 8),
         child: Row(
           children: [
             SizedBox(
-              width: 54,
-              height: 54,
-              child: Icon(ReiconIcons.history, size: 20, color: c.inkMuted),
+              width: 48,
+              height: 44,
+              child: Center(
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: c.tonalFill(isDark),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(ReiconIcons.history, size: 17, color: c.inkMuted),
+                ),
+              ),
             ),
-            const SizedBox(width: 13),
+            const SizedBox(width: 12),
             Expanded(
               child: Text(
                 query,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AppTheme.bodyFont(fontSize: 14.5, color: c.inkPrimary),
+                style: AppTheme.bodyFont(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w500,
+                  color: c.inkPrimary,
+                ),
               ),
             ),
             IconButton(
               onPressed: onRemove,
               visualDensity: VisualDensity.compact,
               tooltip: 'Remove',
-              icon: Icon(ReiconIcons.x, size: 17, color: c.inkMuted),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _FilterChip extends StatelessWidget {
-  final String label;
-  final TrackSource? brandSource;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _FilterChip({
-    required this.label,
-    this.brandSource,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.senritsu;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected ? c.accentPrimary : c.cardGlass,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? c.accentPrimary : c.cardBorder,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (brandSource != null) ...[
-              BrandSourceIcon(source: brandSource!, size: 14),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              label,
-              style: AppTheme.bodyFont(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: selected
-                    ? (context.isDarkTheme ? const Color(0xFF141620) : Colors.white)
-                    : c.inkSecondary,
-              ),
+              icon: Icon(ReiconIcons.x, size: 16, color: c.inkMuted),
             ),
           ],
         ),

@@ -96,6 +96,49 @@ class SenritsuColors extends ThemeExtension<SenritsuColors> {
     ytCoral: Color(0xFFDF857B),
   );
 
+  /// Inset-grouped surface fill (quiet elevation without chunky outlines).
+  Color groupSurface(bool isDark) => isDark
+      ? Color.alphaBlend(
+          inkPrimary.withValues(alpha: 0.048),
+          baseBg,
+        ).withValues(alpha: 0.88)
+      : cardGlass.withValues(alpha: 0.94);
+
+  /// Translucent fill for the full-bleed docked iOS tab bar.
+  Color chromeSurface(bool isDark) =>
+      baseBg.withValues(alpha: isDark ? 0.90 : 0.94);
+
+  /// Mini player card surface resting above the docked tab bar.
+  Color miniSurface(bool isDark) => isDark
+      ? Color.alphaBlend(
+          inkPrimary.withValues(alpha: 0.075),
+          baseBg,
+        ).withValues(alpha: 0.95)
+      : cardGlass.withValues(alpha: 0.97);
+
+  /// Subtle inset hairline separator.
+  Color get hairline => inkPrimary.withValues(alpha: 0.085);
+
+  /// Tonal track behind segmented controls.
+  Color segmentTrack(bool isDark) =>
+      inkPrimary.withValues(alpha: isDark ? 0.08 : 0.068);
+
+  /// Elevated thumb for the selected segment.
+  Color segmentThumb(bool isDark) => isDark
+      ? inkPrimary.withValues(alpha: 0.165)
+      : const Color(0xFFFFFDF8);
+
+  /// Borderless filled search input surface.
+  Color fieldFill(bool isDark) =>
+      inkPrimary.withValues(alpha: isDark ? 0.09 : 0.072);
+
+  /// Quiet borderless tonal fill for chips, icon buttons, and secondary actions.
+  Color tonalFill(bool isDark) =>
+      inkPrimary.withValues(alpha: isDark ? 0.072 : 0.06);
+
+  /// Readable foreground drawn on top of [accentPrimary].
+  Color onAccent(bool isDark) => isDark ? const Color(0xFF141620) : Colors.white;
+
   @override
   SenritsuColors copyWith({
     Color? baseBg,
@@ -155,6 +198,24 @@ extension SenritsuThemeContext on BuildContext {
 }
 
 class AppTheme {
+  /// Editorial Japanese serif font (`Shippori Mincho`) for screen titles,
+  /// section headings, and artist headers.
+  static TextStyle editorialFont({
+    double fontSize = 26,
+    FontWeight fontWeight = FontWeight.w700,
+    Color? color,
+    double? letterSpacing,
+    double? height,
+  }) {
+    return GoogleFonts.shipporiMincho(
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      color: color,
+      letterSpacing: letterSpacing ?? -0.4,
+      height: height,
+    );
+  }
+
   /// Soft, modern rounded Japanese display font (`Zen Maru Gothic`).
   static TextStyle displayFont({
     double fontSize = 26,
@@ -248,12 +309,12 @@ class AppTheme {
         foregroundColor: palette.inkPrimary,
       ),
       sliderTheme: SliderThemeData(
-        activeTrackColor: palette.accentPrimary,
-        inactiveTrackColor: palette.inkMuted.withValues(alpha: 0.25),
+        activeTrackColor: palette.inkPrimary,
+        inactiveTrackColor: palette.inkPrimary.withValues(alpha: 0.18),
         thumbColor: palette.inkPrimary,
-        overlayColor: palette.accentPrimary.withValues(alpha: 0.16),
+        overlayColor: palette.inkPrimary.withValues(alpha: 0.14),
         trackHeight: 3.5,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,

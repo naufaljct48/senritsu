@@ -84,6 +84,10 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
     );
     final downloadedCount = _tracks.where((t) => dl.isDownloaded(t)).length;
     final anyDownloading = _tracks.any((t) => dl.isDownloading(t));
+    final hasTrack = ref.watch(
+      playerControllerProvider.select((s) => s.currentTrack != null),
+    );
+    final isDark = context.isDarkTheme;
 
     return Scaffold(
       backgroundColor: c.baseBg,
@@ -98,7 +102,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
         ),
         title: Text(
           'Album',
-          style: AppTheme.displayFont(fontSize: 18, color: c.inkPrimary),
+          style: AppTheme.editorialFont(fontSize: 19, color: c.inkPrimary),
         ),
       ),
       body: Stack(
@@ -113,14 +117,14 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                 clipBehavior: Clip.none,
                 children: [
                   GlassCard(
-                    padding: const EdgeInsets.all(16),
-                    borderRadius: 24,
+                    padding: const EdgeInsets.all(15),
+                    borderRadius: 16,
                     child: Row(
                       children: [
                         TrackArtwork(
                           url: art,
                           size: 92,
-                          borderRadius: 18,
+                          borderRadius: 12,
                         ),
                         const SizedBox(width: 16),
                         Expanded(
@@ -131,7 +135,7 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                                 widget.albumTitle,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: AppTheme.displayFont(
+                                style: AppTheme.editorialFont(
                                   fontSize: 19,
                                   fontWeight: FontWeight.w700,
                                   color: c.inkPrimary,
@@ -200,25 +204,23 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                                   .playTrack(_tracks.first, contextQueue: _tracks);
                             },
                       child: Container(
-                        width: 52,
-                        height: 52,
+                        width: 50,
+                        height: 50,
                         decoration: BoxDecoration(
                           color: c.accentPrimary,
                           shape: BoxShape.circle,
                           boxShadow: [
                             BoxShadow(
-                              color: c.accentPrimary.withValues(alpha: 0.4),
-                              blurRadius: 18,
-                              offset: const Offset(0, 6),
+                              color: Colors.black.withValues(alpha: 0.24),
+                              blurRadius: 14,
+                              offset: const Offset(0, 5),
                             ),
                           ],
                         ),
                         child: Icon(
                           Icons.play_arrow_rounded,
-                          size: 30,
-                          color: context.isDarkTheme
-                              ? const Color(0xFF141620)
-                              : Colors.white,
+                          size: 29,
+                          color: c.onAccent(isDark),
                         ),
                       ),
                     ),
@@ -312,13 +314,14 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
             )
           else
             SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               sliver: SliverList.separated(
                 itemCount: _tracks.length,
                 separatorBuilder: (_, _) => Divider(
-                  height: 1,
-                  indent: 69,
-                  color: c.cardBorder.withValues(alpha: 0.45),
+                  height: 0.8,
+                  thickness: 0.8,
+                  indent: TrackListTile.dividerIndent,
+                  color: c.hairline,
                 ),
                 itemBuilder: (context, index) {
                   final track = _tracks[index];
@@ -332,18 +335,18 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
               ),
             ),
 
-          const SliverToBoxAdapter(child: SizedBox(height: 112)),
-        ],
-      ),
-          const Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              child: MiniPlayer(),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: senritsuBottomDockClearance(
+                context,
+                hasTrack: hasTrack,
+                includeTabBar: false,
+              ),
             ),
           ),
+        ],
+      ),
+          const PushedMiniPlayerDock(),
         ],
       ),
     );
