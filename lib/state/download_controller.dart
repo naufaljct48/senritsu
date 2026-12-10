@@ -1,9 +1,79 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
+import '../data/storage/local_storage.dart';
 import 'library_controller.dart';
 import 'providers.dart';
+
+/// File-name key of a download, matching the audio handler's on-disk naming.
+String downloadKey(String videoId) =>
+    videoId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+
+String _entryKey(Track t) => downloadKey(t.videoId ?? t.id);
+
+/// [track] (with `videoId` set) goes first; any older entry for the same
+/// video id is dropped.
+List<Track> addDownloadedTrack(List<Track> index, Track track) {
+  final key = _entryKey(track);
+  return [track, ...index.where((t) => _entryKey(t) != key)];
+}
+
+Track placeholderDownload(String videoId) => Track(
+      id: videoId,
+      videoId: videoId,
+      title: 'Unknown track',
+      artist: videoId,
+      duration: Duration.zero,
+      source: TrackSource.youtubeMusic,
+    );
+
+/// Matches the persisted [index] against the files on disk ([fileKeys]).
+/// `persisted` is what should be stored; `visible` adds placeholders for
+/// files no library track is known for, which are never stored so a later
+/// library match replaces them.
+({List<Track> persisted, List<Track> visible}) reconcileDownloads({
+  required List<Track> index,
+  required Set<String> fileKeys,
+  required Iterable<Track> library,
+  Map<String, String> overrides = const {},
+  Map<String, String> matches = const {},
+}) {
+  final persisted = <Track>[];
+  final seen = <String>{};
+  for (final t in index) {
+    final key = _entryKey(t);
+    if (fileKeys.contains(key) && seen.add(key)) persisted.add(t);
+  }
+  final orphans = fileKeys.difference(seen);
+  if (orphans.isEmpty) return (persisted: persisted, visible: persisted);
+
+  final found = <String, Track>{};
+  for (final t in library) {
+    final vid = knownVideoId(t, overrides: overrides, matches: matches);
+    if (vid == null) continue;
+    final key = downloadKey(vid);
+    if (orphans.contains(key)) {
+      found.putIfAbsent(
+        key,
+        () => vid == t.videoId ? t : t.copyWith(videoId: vid),
+      );
+    }
+  }
+  final placeholders = <Track>[];
+  for (final key in orphans) {
+    final match = found[key];
+    if (match != null) {
+      persisted.add(match);
+    } else {
+      placeholders.add(placeholderDownload(key));
+    }
+  }
+  return (persisted: persisted, visible: [...persisted, ...placeholders]);
+}
 
 class DownloadState {
   final Set<String> downloadedKeys;
@@ -12,20 +82,23 @@ class DownloadState {
   final Map<String, String> videoOverrides;
   final Map<String, String> videoMatches;
 
+  /// Downloaded tracks, newest first.
+  final List<Track> downloadedTracks;
+
   const DownloadState({
     this.downloadedKeys = const {},
     this.downloadingKeys = const {},
     this.totalBytes = 0,
     this.videoOverrides = const {},
     this.videoMatches = const {},
+    this.downloadedTracks = const [],
   });
 
   String videoIdFor(Track track) =>
       knownVideoId(track, overrides: videoOverrides, matches: videoMatches) ??
       track.id;
 
-  String _keyFor(Track track) =>
-      videoIdFor(track).replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  String _keyFor(Track track) => downloadKey(videoIdFor(track));
 
   bool isDownloaded(Track track) => downloadedKeys.contains(_keyFor(track));
   bool isDownloading(Track track) => downloadingKeys.contains(_keyFor(track));
@@ -36,6 +109,7 @@ class DownloadState {
     int? totalBytes,
     Map<String, String>? videoOverrides,
     Map<String, String>? videoMatches,
+    List<Track>? downloadedTracks,
   }) {
     return DownloadState(
       downloadedKeys: downloadedKeys ?? this.downloadedKeys,
@@ -43,6 +117,7 @@ class DownloadState {
       totalBytes: totalBytes ?? this.totalBytes,
       videoOverrides: videoOverrides ?? this.videoOverrides,
       videoMatches: videoMatches ?? this.videoMatches,
+      downloadedTracks: downloadedTracks ?? this.downloadedTracks,
     );
   }
 }
@@ -54,6 +129,11 @@ class DownloadController extends StateNotifier<DownloadState> {
   final SenritsuAudioHandler _audioHandler;
   final InnerTubeService _innerTube;
 
+  List<Track> _index = const [];
+  Future<void>? _indexLoad;
+  bool _hasPlaceholders = false;
+  Future<void> _queue = Future.value();
+
   DownloadController(
     this._ref,
     this._audioHandler,
@@ -62,28 +142,72 @@ class DownloadController extends StateNotifier<DownloadState> {
     _ref.listen<LibraryState>(
       libraryControllerProvider,
       (prev, next) {
-        if (identical(prev?.videoOverrides, next.videoOverrides) &&
-            identical(prev?.videoMatches, next.videoMatches)) {
-          return;
+        final idsChanged = !identical(prev?.videoOverrides, next.videoOverrides) ||
+            !identical(prev?.videoMatches, next.videoMatches);
+        if (idsChanged) {
+          state = state.copyWith(
+            videoOverrides: next.videoOverrides,
+            videoMatches: next.videoMatches,
+          );
         }
-        state = state.copyWith(
-          videoOverrides: next.videoOverrides,
-          videoMatches: next.videoMatches,
-        );
+        // The library hydrates after startup; re-match unknown files in
+        // memory against the last disk listing instead of re-reading disk.
+        if (_hasPlaceholders &&
+            (idsChanged ||
+                !identical(prev?.likedTracks, next.likedTracks) ||
+                !identical(prev?.playlists, next.playlists) ||
+                !identical(prev?.recentTracks, next.recentTracks))) {
+          _reconcile();
+        }
       },
       fireImmediately: true,
     );
     refresh();
   }
 
-  String _safeKey(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  LocalStorage get _storage => _ref.read(localStorageProvider);
 
-  Future<void> refresh() async {
+  Future<void> _ensureIndex() => _indexLoad ??=
+      _storage.getDownloadedTracks().then((tracks) => _index = tracks);
+
+  // Index edits and disk listings run one at a time: a listing taken before a
+  // concurrent download finished would otherwise drop that download's entry.
+  Future<void> _serial(Future<void> Function() task) {
+    final run = _queue.then((_) => task());
+    _queue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> refresh() => _serial(_refreshNow);
+
+  Future<void> _refreshNow() async {
+    await _ensureIndex();
     final ids = await _audioHandler.listDownloadedIds();
     final (bytes, _) = await _audioHandler.getDownloadsStats();
-    if (mounted) {
-      state = state.copyWith(downloadedKeys: ids, totalBytes: bytes);
+    if (!mounted) return;
+    state = state.copyWith(downloadedKeys: ids, totalBytes: bytes);
+    _reconcile();
+  }
+
+  void _reconcile() {
+    final lib = _ref.read(libraryControllerProvider);
+    final result = reconcileDownloads(
+      index: _index,
+      fileKeys: state.downloadedKeys,
+      library: [
+        ...lib.likedTracks,
+        for (final p in lib.playlists) ...p.tracks,
+        ...lib.recentTracks,
+      ],
+      overrides: lib.videoOverrides,
+      matches: lib.videoMatches,
+    );
+    _hasPlaceholders = result.visible.length > result.persisted.length;
+    if (!listEquals(result.persisted, _index)) {
+      _index = result.persisted;
+      unawaited(_storage.saveDownloadedTracks(_index));
     }
+    state = state.copyWith(downloadedTracks: result.visible);
   }
 
   Future<bool> downloadTrack(Track track) async {
@@ -94,7 +218,7 @@ class DownloadController extends StateNotifier<DownloadState> {
     final vid = resolved.videoId;
     if (vid == null) return false;
 
-    final key = _safeKey(vid);
+    final key = downloadKey(vid);
     if (state.downloadedKeys.contains(key)) return true;
     if (state.downloadingKeys.contains(key)) return false;
 
@@ -116,7 +240,22 @@ class DownloadController extends StateNotifier<DownloadState> {
         upstreamUrl: stream.url,
         headers: stream.headers,
       );
-      await refresh();
+      await _serial(() async {
+        if (ok) {
+          await _ensureIndex();
+          _index = addDownloadedTrack(_index, resolved);
+          await _storage.saveDownloadedTracks(_index);
+        }
+        await _refreshNow();
+      });
+      if (ok && mounted) {
+        unawaited(
+          _ref
+              .read(lyricsServiceProvider)
+              .fetchLyrics(resolved)
+              .then<void>((_) {}, onError: (_) {}),
+        );
+      }
       return ok;
     } finally {
       if (mounted) {
@@ -139,15 +278,27 @@ class DownloadController extends StateNotifier<DownloadState> {
     return count;
   }
 
-  Future<void> removeDownload(Track track) async {
-    await _audioHandler.removeOfflineDownload(state.videoIdFor(track));
-    await refresh();
-  }
+  Future<void> removeDownload(Track track) =>
+      removeDownloadById(state.videoIdFor(track));
 
-  Future<void> clearAllDownloads() async {
-    await _audioHandler.clearAllDownloads();
-    await refresh();
-  }
+  /// Deletes by the stored video id, which may differ from what
+  /// [removeDownload] resolves if the audio source was changed afterwards.
+  Future<void> removeDownloadById(String videoId) => _serial(() async {
+        await _audioHandler.removeOfflineDownload(videoId);
+        await _ensureIndex();
+        final key = downloadKey(videoId);
+        _index = _index.where((t) => _entryKey(t) != key).toList();
+        await _storage.saveDownloadedTracks(_index);
+        await _refreshNow();
+      });
+
+  Future<void> clearAllDownloads() => _serial(() async {
+        await _audioHandler.clearAllDownloads();
+        await _ensureIndex();
+        _index = const [];
+        await _storage.saveDownloadedTracks(_index);
+        await _refreshNow();
+      });
 }
 
 final downloadControllerProvider =

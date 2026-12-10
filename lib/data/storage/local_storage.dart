@@ -16,6 +16,7 @@ class LocalStorage {
   static const _keyPipedInstances = 'piped_instances';
   static const _keyLikedTracks = 'liked_tracks';
   static const _keyRecentTracks = 'recent_tracks';
+  static const _keyDownloadedTracks = 'downloaded_tracks';
   static const _keyPlaylists = 'user_playlists';
   static const _keyVideoOverrides = 'track_video_overrides';
   static const _keyVideoMatches = 'track_video_matches';
@@ -127,6 +128,24 @@ class LocalStorage {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _keyLikedTracks,
+      jsonEncode(tracks.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<List<Track>> getDownloadedTracks() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyDownloadedTracks);
+    if (raw == null) return [];
+    final list = jsonDecode(raw) as List<dynamic>;
+    return list
+        .map((e) => Track.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> saveDownloadedTracks(List<Track> tracks) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _keyDownloadedTracks,
       jsonEncode(tracks.map((e) => e.toJson()).toList()),
     );
   }

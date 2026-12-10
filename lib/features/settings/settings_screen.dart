@@ -631,7 +631,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 18),
           Center(
             child: Text(
-              'Senritsu 旋律  •  v0.1.8',
+              'Senritsu 旋律  •  v0.1.9',
               style: AppTheme.monoFont(fontSize: 10.5, color: c.inkMuted),
             ),
           ),

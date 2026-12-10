@@ -20,6 +20,10 @@ class LibraryScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.senritsu;
     final lib = ref.watch(libraryControllerProvider);
+    final (dlCount, dlBytes) = ref.watch(
+      downloadControllerProvider
+          .select((s) => (s.downloadedTracks.length, s.totalBytes)),
+    );
 
     return SafeArea(
       bottom: false,
@@ -244,9 +248,11 @@ class LibraryScreen extends ConsumerWidget {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             sliver: SliverToBoxAdapter(
-              child: GlassCard(
-                padding: const EdgeInsets.all(14),
-                borderRadius: 18,
+              child: _CollectionCard(
+                gradient: [c.accentPrimary, c.accentSecondary],
+                icon: ReiconFilledIcons.heart,
+                title: 'Favorites (Liked Songs)',
+                subtitle: '${lib.likedTracks.length} tracks',
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => _TrackCollectionScreen(
@@ -255,45 +261,22 @@ class LibraryScreen extends ConsumerWidget {
                     ),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 52,
-                      height: 52,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [c.accentPrimary, c.accentSecondary],
-                        ),
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      child: const Icon(
-                        ReiconFilledIcons.heart,
-                        color: Colors.white,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Favorites (Liked Songs)',
-                            style: AppTheme.bodyFont(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: c.inkPrimary,
-                            ),
-                          ),
-                          Text(
-                            '${lib.likedTracks.length} tracks',
-                            style: AppTheme.monoFont(fontSize: 11.5, color: c.inkMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Icon(ReiconIcons.chevronRight, color: c.inkMuted),
-                  ],
+              ),
+            ),
+          ),
+
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            sliver: SliverToBoxAdapter(
+              child: _CollectionCard(
+                gradient: [c.accentSecondary, c.accentPrimary],
+                icon: ReiconFilledIcons.download,
+                title: 'Downloaded Songs',
+                subtitle: _downloadsSubtitle(dlCount, dlBytes),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const _DownloadedSongsScreen(),
+                  ),
                 ),
               ),
             ),
@@ -545,6 +528,115 @@ class LibraryScreen extends ConsumerWidget {
   }
 }
 
+String _downloadsSubtitle(int count, int bytes) {
+  final mb = bytes / (1024 * 1024);
+  final size = mb.toStringAsFixed(mb < 100 ? 1 : 0);
+  return '$count track${count == 1 ? '' : 's'} • $size MB';
+}
+
+class _CollectionCard extends StatelessWidget {
+  final List<Color> gradient;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _CollectionCard({
+    required this.gradient,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.senritsu;
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      borderRadius: 18,
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: gradient),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(icon, color: Colors.white, size: 22),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTheme.bodyFont(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: c.inkPrimary,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  style: AppTheme.monoFont(fontSize: 11.5, color: c.inkMuted),
+                ),
+              ],
+            ),
+          ),
+          Icon(ReiconIcons.chevronRight, color: c.inkMuted),
+        ],
+      ),
+    );
+  }
+}
+
+class _DownloadedSongsScreen extends ConsumerWidget {
+  const _DownloadedSongsScreen();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final tracks = ref.watch(
+      downloadControllerProvider.select((s) => s.downloadedTracks),
+    );
+    return _TrackCollectionScreen(
+      title: 'Downloaded Songs',
+      tracks: tracks,
+      showDownloadAll: false,
+      removeTooltip: 'Remove download',
+      onRemoveTrack: (trackId) async {
+        final track = tracks.where((t) => t.id == trackId).firstOrNull;
+        if (track == null) return;
+        // Getting the file back costs data, so one stray tap must not delete it.
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Remove Download?'),
+            content: Text('"${track.title}" will be deleted from your device.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Remove'),
+              ),
+            ],
+          ),
+        );
+        if (confirmed != true) return;
+        await ref
+            .read(downloadControllerProvider.notifier)
+            .removeDownloadById(track.videoId ?? track.id);
+      },
+    );
+  }
+}
+
 class _PlaylistDetailScreen extends ConsumerWidget {
   final String playlistId;
 
@@ -580,12 +672,16 @@ class _TrackCollectionScreen extends ConsumerWidget {
   final List<Track> tracks;
   final ValueChanged<String>? onRemoveTrack;
   final void Function(int oldIndex, int newIndex)? onReorderTrack;
+  final String? removeTooltip;
+  final bool showDownloadAll;
 
   const _TrackCollectionScreen({
     required this.title,
     required this.tracks,
     this.onRemoveTrack,
     this.onReorderTrack,
+    this.removeTooltip,
+    this.showDownloadAll = true,
   });
 
   @override
@@ -621,7 +717,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
           ],
         ),
         actions: [
-          if (tracks.isNotEmpty)
+          if (tracks.isNotEmpty && showDownloadAll)
             IconButton(
               tooltip: 'Download All Offline',
               icon: anyDownloading
@@ -729,6 +825,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
                                 children: [
                                   if (onRemoveTrack != null)
                                     IconButton(
+                                      tooltip: removeTooltip,
                                       visualDensity: VisualDensity.compact,
                                       icon: Icon(
                                         ReiconIcons.x,
@@ -786,6 +883,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
                               .playTrack(track, contextQueue: tracks),
                           trailingOverride: onRemoveTrack != null
                               ? IconButton(
+                                  tooltip: removeTooltip,
                                   icon: Icon(
                                     ReiconIcons.x,
                                     size: 17,

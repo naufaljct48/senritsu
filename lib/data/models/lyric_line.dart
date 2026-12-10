@@ -20,6 +20,14 @@ class LyricLine {
       romanized: romanized ?? this.romanized,
     );
   }
+
+  /// Romanized text is recomputed locally, so it is not serialized.
+  Map<String, dynamic> toJson() => {'ms': timestamp.inMilliseconds, 'text': text};
+
+  factory LyricLine.fromJson(Map<String, dynamic> json) => LyricLine(
+        timestamp: Duration(milliseconds: json['ms'] as int),
+        text: json['text'] as String,
+      );
 }
 
 class LyricsResult {
@@ -56,4 +64,20 @@ class LyricsResult {
       provider: provider ?? this.provider,
     );
   }
+
+  /// Romanized fields are recomputed locally, so they are not serialized.
+  Map<String, dynamic> toJson() => {
+        'synced': [for (final l in synced) l.toJson()],
+        'plain': plain,
+        'provider': provider,
+      };
+
+  factory LyricsResult.fromJson(Map<String, dynamic> json) => LyricsResult(
+        synced: [
+          for (final l in json['synced'] as List)
+            LyricLine.fromJson(l as Map<String, dynamic>),
+        ],
+        plain: json['plain'] as String?,
+        provider: json['provider'] as String,
+      );
 }
