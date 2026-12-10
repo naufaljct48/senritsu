@@ -361,14 +361,20 @@ class LocalStreamProxy {
       await job.partFile.create(recursive: true);
       raf = await job.partFile.open(mode: FileMode.writeOnly);
 
+      // YouTube throttles an un-ranged GET of an audio-only (adaptive) stream
+      // to about playback speed; `Range: bytes=0-` gets the same bytes at full
+      // speed. Other URLs keep the plain GET first.
+      final ranges = preferRangedGet(job.upstreamUri)
+          ? const ['bytes=0-', null]
+          : const [null, 'bytes=0-'];
       final res = await _openUpstream(
         job.upstreamUri,
         job.headers,
-        rangeHeader: null, // Direct full GET avoids extra probe roundtrip & preserves Content-Length!
+        rangeHeader: ranges[0],
       ) ?? await _openUpstream(
         job.upstreamUri,
         job.headers,
-        rangeHeader: 'bytes=0-',
+        rangeHeader: ranges[1],
       );
 
       if (res != null) {
@@ -466,6 +472,10 @@ class LocalStreamProxy {
       if (identical(_activeDownloads[key], job)) _activeDownloads.remove(key);
     }
   }
+
+  /// True for googlevideo audio-only stream URLs (`mime=audio/...`).
+  static bool preferRangedGet(Uri uri) =>
+      (uri.queryParameters['mime'] ?? '').startsWith('audio/');
 
   /// Validates whether a downloaded audio file is genuinely complete (not a 1-minute truncated clip).
   static bool isDownloadComplete({

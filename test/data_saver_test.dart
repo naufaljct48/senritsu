@@ -113,6 +113,16 @@ void main() {
     );
   });
 
+  test('audio-only stream URLs are downloaded with a Range request', () {
+    bool ranged(String query) => LocalStreamProxy.preferRangedGet(
+          Uri.parse('https://r1.googlevideo.com/videoplayback?$query'),
+        );
+    expect(ranged('itag=140&mime=audio%2Fmp4&clen=1'), isTrue);
+    expect(ranged('itag=249&mime=audio%2Fwebm'), isTrue);
+    expect(ranged('itag=18&mime=video%2Fmp4'), isFalse);
+    expect(ranged('itag=140'), isFalse);
+  });
+
   group('LocalStreamProxy cache lookup', () {
     late Directory cache;
     late Directory downloads;

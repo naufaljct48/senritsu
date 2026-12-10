@@ -63,6 +63,9 @@ class InnerTubeService {
   /// play from the muxed (audio + 360p video) file instead of failing.
   bool allowVideoFallback = false;
   String? _visitorData;
+  /// Anonymous visitor id for the VISIONOS player request; kept apart from
+  /// [_visitorData], which may belong to the signed-in YT Music session.
+  String? _playerVisitorData;
   String? _authCookie;
   String? _sapisid;
 
@@ -586,6 +589,7 @@ class InnerTubeService {
   /// pass the start + near-EOF probe so 1-minute capped streams are never
   /// accepted. [lowQuality] (data saver) orders candidates by bitrate
   /// ascending from ~45 kbps instead of best-first.
+  /// 0. InnerTube VISIONOS (audio-only without a PO Token).
   /// 1. youtube_explode manifest ([streamClients]).
   /// 2. InnerTube IOS (cached PoToken if any).
   /// 3. Fresh PoToken minted via WebView (never from [preResolve]).
@@ -619,11 +623,15 @@ class InnerTubeService {
       if (cached != null && cached.isValid) return cached.stream;
     }
 
-    ResolvedAudioStream? resolved;
+    ResolvedAudioStream? resolved = await _resolveViaVisionOs(
+      videoId,
+      lowQuality: lowQuality,
+    );
 
-    // Tier 1: audio-only from each client in turn.
+    // Tier 1: audio-only from each youtube_explode client in turn.
     final videoFallback = <(ResolvedAudioStream, int)>[];
     for (final client in streamClients) {
+      if (resolved != null) break;
       try {
         final manifest = await _fetchManifest(videoId, client);
         final ua = clientUserAgent(client);
@@ -888,6 +896,39 @@ class InnerTubeService {
     } catch (_) {
       return [];
     }
+  }
+
+  /// Tier 0: VISIONOS audio-only. One request, no PO Token, no watch page.
+  Future<ResolvedAudioStream?> _resolveViaVisionOs(
+    String videoId, {
+    required bool lowQuality,
+  }) async {
+    try {
+      final (formats, visitorData) = await fetchVisionOsAudioFormats(
+        _dio,
+        videoId,
+        visitorData: _playerVisitorData,
+      );
+      if (visitorData != null) _playerVisitorData = visitorData;
+      final ordered = orderAudioCandidates<dynamic>(
+        audioOnly: formats,
+        bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
+        isMp4: (f) => ((f['mimeType'] as String?) ?? '').startsWith('audio/mp4'),
+        lowQuality: lowQuality,
+      );
+      for (final fmt in ordered) {
+        final candidate = ResolvedAudioStream(
+          url: fmt['url'] as String,
+          headers: const {'User-Agent': visionOsUserAgent},
+          lowQuality: lowQuality,
+        );
+        final clen = int.tryParse(fmt['contentLength']?.toString() ?? '');
+        if (await _probeStreamFullness(candidate, knownLength: clen) == 2) {
+          return candidate;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<ResolvedAudioStream?> _resolveViaInnerTubeIos(

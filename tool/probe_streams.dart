@@ -1,6 +1,6 @@
 // Regression check for the stream resolver's tier 1 (youtube_explode manifest).
 //
-//   dart run tool/probe_streams.dart [--clients android,androidVr]
+//   dart run tool/probe_streams.dart [--visionos-only] [--clients android]
 //       [--watch-page both|true|false] [--ids id1,id2] [--no-download]
 //       [--verbose]
 //
@@ -89,6 +89,75 @@ Future<void> main(List<String> args) async {
   var appRuns = 0;
   var audioOnlyRuns = 0;
   var saverAudioOnlyRuns = 0;
+
+  // Tier 0, the path the app tries first: VISIONOS audio-only, downloaded the
+  // way LocalStreamProxy does for audio URLs (`Range: bytes=0-`).
+  final visionRows = <List<String>>[];
+  var visionFull = 0;
+  String? visitorData;
+  for (final (id, _) in ids) {
+    final cells = <String>[id];
+    for (final lowQuality in [false, true]) {
+      try {
+        final (formats, vd) =
+            await fetchVisionOsAudioFormats(dio, id, visitorData: visitorData);
+        visitorData = vd ?? visitorData;
+        final ordered = orderAudioCandidates<dynamic>(
+          audioOnly: formats,
+          bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
+          isMp4: (f) =>
+              ((f['mimeType'] as String?) ?? '').startsWith('audio/mp4'),
+          lowQuality: lowQuality,
+        );
+        dynamic chosen;
+        for (final f in ordered) {
+          final clen = int.tryParse(f['contentLength']?.toString() ?? '');
+          if (await probeStreamFullness(dio, f['url'] as String,
+                  const {'User-Agent': visionOsUserAgent},
+                  knownLength: clen) ==
+              2) {
+            chosen = f;
+            break;
+          }
+        }
+        if (chosen == null) {
+          cells.add(formats.isEmpty ? 'no audio formats' : 'none passed');
+          continue;
+        }
+        final declared = int.parse(chosen['contentLength'].toString());
+        final label = '${chosen['itag']} '
+            '${((chosen['bitrate'] as num) / 1000).round()}k ${_mb(declared)}';
+        if (!download) {
+          cells.add('$label probe ok');
+          if (!lowQuality) visionFull++;
+          continue;
+        }
+        final dl = await _plainGet(
+          http,
+          Uri.parse(chosen['url'] as String),
+          const {'User-Agent': visionOsUserAgent},
+          range: 'bytes=0-',
+        );
+        final ok = dl.bytes == declared && dl.error == null;
+        if (ok && !lowQuality) visionFull++;
+        cells.add('$label ${ok ? 'FULL' : 'FAIL'} ${dl.status} '
+            '${_secs(dl.elapsed)}s');
+      } catch (e) {
+        cells.add(_short(e.toString()));
+      }
+    }
+    visionRows.add(cells);
+  }
+  stdout.writeln('\nVISIONOS (tier 0):');
+  _printTable(['video', 'normal', 'saver'], visionRows);
+  stdout.writeln('full-length audio-only, normal quality: '
+      '$visionFull/${ids.length}\n');
+  if (args.contains('--visionos-only')) {
+    dio.close(force: true);
+    http.close(force: true);
+    yt.close();
+    exit(visionFull == ids.length ? 0 : 1);
+  }
 
   for (final clientName in clientNames) {
     final client = _clients[clientName];
@@ -274,12 +343,13 @@ class _Download {
   const _Download(this.status, this.bytes, this.elapsed, this.error);
 }
 
-/// Same request shape as LocalStreamProxy._openUpstream with no Range header.
+/// Same request shape as LocalStreamProxy._openUpstream.
 Future<_Download> _plainGet(
   HttpClient http,
   Uri url,
-  Map<String, String> headers,
-) async {
+  Map<String, String> headers, {
+  String? range,
+}) async {
   final sw = Stopwatch()..start();
   var bytes = 0;
   var status = 0;
@@ -287,6 +357,7 @@ Future<_Download> _plainGet(
     final req = await http.openUrl('GET', url);
     req.followRedirects = true;
     headers.forEach(req.headers.set);
+    if (range != null) req.headers.set(HttpHeaders.rangeHeader, range);
     final res = await req.close();
     status = res.statusCode;
     await for (final chunk in res.timeout(const Duration(seconds: 30))) {
