@@ -258,7 +258,7 @@ class HomeScreen extends ConsumerWidget {
                         track: track,
                         onTap: () => ref
                             .read(playerControllerProvider.notifier)
-                            .playTrack(track, contextQueue: lib.recentTracks),
+                            .playTrack(track),
                         onLongPress: () =>
                             showTrackOptionsSheet(context, ref, track),
                       );
@@ -338,7 +338,7 @@ class HomeScreen extends ConsumerWidget {
                         track: track,
                         onTap: () => ref
                             .read(playerControllerProvider.notifier)
-                            .playTrack(track, contextQueue: shelf.tracks),
+                            .playTrack(track),
                         onLongPress: () =>
                             showTrackOptionsSheet(context, ref, track),
                       );

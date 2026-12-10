@@ -10,6 +10,7 @@ import '../data/services/audio_handler.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/local_stream_proxy.dart';
 import '../data/services/lyrics_service.dart';
+import '../data/services/radio_queue.dart';
 import '../data/storage/local_storage.dart';
 import 'library_controller.dart';
 import 'providers.dart';
@@ -388,6 +389,16 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Duration? _pendingRestorePosition;
   String? _preResolvedForTrackId;
   String? _uiExtrasTrackId;
+  static const int _initialRadioCount = 18;
+  static const int _refillRadioCount = 15;
+  static const int _radioRefillThreshold = 2;
+
+  bool _radioMode = false;
+  int _radioEpoch = 0;
+  int _radioFillEpoch = -1;
+  String? _radioPlaylistId;
+  String? _radioContinuation;
+  Future<void>? _radioFillFuture;
   bool _isAdvancing = false;
   DateTime _lastPositionEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastEmittedPosition = Duration.zero;
@@ -432,6 +443,125 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     return 'invalid';
   }
 
+  void _resetRadio({required bool enabled}) {
+    _radioEpoch++;
+    _radioMode = enabled;
+    _radioPlaylistId = null;
+    _radioContinuation = null;
+    _radioFillFuture = null;
+    _radioFillEpoch = -1;
+  }
+
+  /// Appends deduplicated YouTube Music radio tracks in the background,
+  /// coalescing concurrent requests for the same queue epoch.
+  Future<void> _fillRadioQueue(
+    String seedVideoId, {
+    required int epoch,
+    required int targetCount,
+    bool enableRadio = false,
+  }) {
+    if (!mounted || epoch != _radioEpoch) return Future<void>.value();
+    if (!_ref.read(themeControllerProvider).autoQueueEnabled) {
+      return Future<void>.value();
+    }
+    if (_radioFillFuture != null && _radioFillEpoch == epoch) {
+      return _radioFillFuture!;
+    }
+    _radioFillEpoch = epoch;
+    final future = _runRadioFill(
+      seedVideoId,
+      epoch: epoch,
+      targetCount: targetCount,
+      enableRadio: enableRadio,
+    );
+    _radioFillFuture = future;
+    return future.whenComplete(() {
+      if (identical(_radioFillFuture, future)) {
+        _radioFillFuture = null;
+        _radioFillEpoch = -1;
+      }
+    });
+  }
+
+  Future<void> _runRadioFill(
+    String seedVideoId, {
+    required int epoch,
+    required int targetCount,
+    required bool enableRadio,
+  }) async {
+    final usedContinuation =
+        _radioContinuation != null && _radioPlaylistId != null;
+    var page = await _innerTube.fetchRadioPage(
+      videoId: seedVideoId,
+      playlistId: usedContinuation ? _radioPlaylistId : null,
+      continuation: usedContinuation ? _radioContinuation : null,
+    );
+    if (!mounted || epoch != _radioEpoch) return;
+
+    var fresh = filterRadioCandidates(
+      page.tracks,
+      existing: state.queue,
+      seed: state.currentTrack,
+    );
+
+    var activeSeed = seedVideoId;
+    var continued = usedContinuation;
+    if (fresh.isEmpty && usedContinuation) {
+      activeSeed = state.queue
+              .map((t) => t.videoId)
+              .whereType<String>()
+              .where((v) => v.isNotEmpty)
+              .lastOrNull ??
+          seedVideoId;
+      continued = false;
+      page = await _innerTube.fetchRadioPage(videoId: activeSeed);
+      if (!mounted || epoch != _radioEpoch) return;
+      fresh = filterRadioCandidates(
+        page.tracks,
+        existing: state.queue,
+        seed: state.currentTrack,
+      );
+    }
+
+    _radioPlaylistId = page.playlistId;
+    _radioContinuation = page.continuation;
+
+    final toAdd =
+        fresh.length > targetCount ? fresh.sublist(0, targetCount) : fresh;
+    if (toAdd.isEmpty) {
+      logEvent(
+        'player',
+        'radio fill seed=$activeSeed added=0 total=${state.queue.length} '
+            'hasMore=${_radioContinuation != null} cont=$continued',
+      );
+      return;
+    }
+
+    if (enableRadio) _radioMode = true;
+    final updatedQueue = [...state.queue, ...toAdd];
+    _nextPlanner.invalidate();
+    state = state.copyWith(queue: updatedQueue);
+    _saveSession();
+    logEvent(
+      'player',
+      'radio fill seed=$activeSeed added=${toAdd.length} '
+          'total=${updatedQueue.length} hasMore=${_radioContinuation != null} '
+          'cont=$continued',
+    );
+  }
+
+  void _maybeTopUpRadio(String seedVideoId, {required int epoch}) {
+    if (!_radioMode || epoch != _radioEpoch) return;
+    final remaining = state.queue.length - 1 - state.currentIndex;
+    if (remaining > _radioRefillThreshold) return;
+    final count =
+        _radioPlaylistId == null ? _initialRadioCount : _refillRadioCount;
+    unawaited(
+      _fillRadioQueue(seedVideoId, epoch: epoch, targetCount: count)
+          .catchError((Object _) {}),
+    );
+  }
+
   Future<void> _restoreSession() async {
     final raw = await _storage.getPlaybackSession();
     if (!mounted) return;
@@ -460,6 +590,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           'shuffle=${restored.shuffle} repeat=${restored.repeatMode.name}',
     );
     _session.seed(restored);
+    _resetRadio(enabled: false);
     _pendingRestorePosition = restored.position;
     _lastEmittedPosition = restored.position;
     state = state.copyWith(
@@ -591,14 +722,14 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   /// Plays a single track immediately (replaces queue or starts radio queue).
   Future<void> playTrack(Track track, {List<Track>? contextQueue}) async {
-    final queue = contextQueue != null && contextQueue.isNotEmpty
-        ? List<Track>.from(contextQueue)
-        : [track];
+    final hasContext = contextQueue != null && contextQueue.isNotEmpty;
+    final queue = hasContext ? List<Track>.from(contextQueue) : [track];
     var idx = queue.indexWhere((t) => t.id == track.id);
     if (idx < 0) {
       queue.insert(0, track);
       idx = 0;
     }
+    _resetRadio(enabled: !hasContext);
     state = state.copyWith(queue: queue, currentIndex: idx, clearError: true);
     await _loadAndPlayAtIndex(idx);
   }
@@ -689,6 +820,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       return;
     }
     final kept = state.queue.sublist(0, state.currentIndex + 1);
+    _resetRadio(enabled: false);
     _preResolvedForTrackId = null;
     _nextPlanner.invalidate();
     state = state.copyWith(queue: kept);
@@ -792,20 +924,24 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       final autoQueue = _ref.read(themeControllerProvider).autoQueueEnabled;
       final currentVideoId = state.currentTrack?.videoId;
       if (autoQueue && currentVideoId != null) {
-        final related = await _innerTube.fetchRelatedTracks(currentVideoId, limit: 8);
-        final existingIds = state.queue.map((t) => t.id).toSet();
-        final fresh = related.where((t) => !existingIds.contains(t.id)).toList();
-        if (fresh.isNotEmpty) {
-          final updatedQueue = [...state.queue, ...fresh];
-          final next = state.queue.length;
+        final epoch = _radioEpoch;
+        await _fillRadioQueue(
+          currentVideoId,
+          epoch: epoch,
+          targetCount: _refillRadioCount,
+          enableRadio: true,
+        );
+        if (!mounted || epoch != _radioEpoch) return;
+        final filledIdx = _computeNextIndex();
+        if (filledIdx != null) {
+          final nextTrack = state.queue[filledIdx];
           logEvent(
             'player',
-            'skip next autoQueue added=${fresh.length} '
-                'idx=$next/${updatedQueue.length} '
-                'id=${fresh.first.id} title="${fresh.first.title}"',
+            'skip next autoQueue idx=$filledIdx/${state.queue.length} '
+                'id=${nextTrack.id} title="${nextTrack.title}"',
           );
-          state = state.copyWith(queue: updatedQueue, currentIndex: next);
-          await _loadAndPlayAtIndex(next);
+          state = state.copyWith(currentIndex: filledIdx, clearError: true);
+          await _loadAndPlayAtIndex(filledIdx);
         } else {
           logEvent(
             'player',
@@ -1014,6 +1150,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         state = state.copyWith(queue: q);
         _saveSession();
       }
+      _maybeTopUpRadio(resolvedTrack.videoId!, epoch: _radioEpoch);
 
       final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
       if (!isCurrent()) return;
@@ -1315,14 +1452,23 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       return;
     }
 
-    // Also pre-warm Up Next radio if at end of queue
+    // Append and pre-warm Up Next radio once approaching the end of the queue.
     final autoQueue = _ref.read(themeControllerProvider).autoQueueEnabled;
     final curVid = state.currentTrack?.videoId;
     if (autoQueue && curVid != null) {
-      final related = await _innerTube.fetchRelatedTracks(curVid, limit: 3);
-      if (related.isNotEmpty && related.first.videoId != null) {
+      final epoch = _radioEpoch;
+      await _fillRadioQueue(
+        curVid,
+        epoch: epoch,
+        targetCount: _refillRadioCount,
+        enableRadio: true,
+      );
+      if (!mounted || epoch != _radioEpoch) return;
+      final filledIdx = _computeNextIndex();
+      final upcoming = filledIdx == null ? null : state.queue[filledIdx];
+      if (upcoming?.videoId != null) {
         await _preResolveUnlessCached(
-          related.first.videoId!,
+          upcoming!.videoId!,
           lib.pipedInstances,
           dataSaver,
         );

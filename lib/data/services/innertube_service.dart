@@ -493,8 +493,99 @@ class InnerTubeService {
     }
   }
 
-  /// Fetches "Up Next" / Radio recommendations from YouTube Music for auto-queue.
-  Future<List<Track>> fetchRelatedTracks(String videoId, {int limit = 10}) async {
+  static String? _extractContinuationToken(List<dynamic>? continuations) {
+    if (continuations == null) return null;
+    for (final entry in continuations) {
+      if (entry is! Map<String, dynamic>) continue;
+      final token =
+          (entry['nextRadioContinuationData'] as Map<String, dynamic>?)?['continuation']
+              as String? ??
+          (entry['nextContinuationData'] as Map<String, dynamic>?)?['continuation']
+              as String?;
+      if (token != null && token.isNotEmpty) return token;
+    }
+    return null;
+  }
+
+  /// Parses either an initial or continuation YouTube Music `/next` radio reply.
+  static ({List<Track> tracks, String? playlistId, String? continuation})
+      parseRadioResponse(
+    Map<String, dynamic>? data, {
+    String? excludeVideoId,
+    int limit = 40,
+  }) {
+    if (data == null) {
+      return (tracks: const [], playlistId: null, continuation: null);
+    }
+    Map<String, dynamic>? panel =
+        data['continuationContents']?['playlistPanelContinuation']
+            as Map<String, dynamic>?;
+    if (panel == null) {
+      final tabs = data['contents']?['singleColumnMusicWatchNextResultsRenderer']
+          ?['tabbedRenderer']?['watchNextTabbedResultsRenderer']?['tabs'] as List?;
+      if (tabs == null || tabs.isEmpty) {
+        return (tracks: const [], playlistId: null, continuation: null);
+      }
+      panel = tabs.first['tabRenderer']?['content']?['musicQueueRenderer']
+          ?['content']?['playlistPanelRenderer'] as Map<String, dynamic>?;
+    }
+    if (panel == null) {
+      return (tracks: const [], playlistId: null, continuation: null);
+    }
+
+    final playlistId = panel['playlistId'] as String?;
+    final continuation =
+        _extractContinuationToken(panel['continuations'] as List<dynamic>?);
+    final contents = panel['contents'] as List<dynamic>?;
+    if (contents == null) {
+      return (tracks: const [], playlistId: playlistId, continuation: continuation);
+    }
+
+    final tracks = <Track>[];
+    for (final item in contents) {
+      if (item is! Map<String, dynamic>) continue;
+      final renderer = item['playlistPanelVideoRenderer'] as Map<String, dynamic>?;
+      if (renderer == null) continue;
+      final id = renderer['videoId'] as String?;
+      if (id == null || id.isEmpty || id == excludeVideoId) continue;
+
+      final title = _extractRunsText(renderer['title']) ?? 'Unknown';
+      final artist =
+          _extractRunsText(renderer['shortBylineText'])?.split(' • ').first ??
+              'Unknown Artist';
+      final lengthText = _extractRunsText(renderer['lengthText']);
+      final thumbs = renderer['thumbnail']?['thumbnails'] as List<dynamic>?;
+      final art = thumbs != null && thumbs.isNotEmpty
+          ? _upscaleYtThumb(thumbs.last['url'] as String?)
+          : null;
+
+      tracks.add(
+        Track(
+          id: 'yt:$id',
+          title: title,
+          artist: artist,
+          artworkUrl: art,
+          duration: parseDurationText(lengthText),
+          source: TrackSource.youtubeMusic,
+          videoId: id,
+        ),
+      );
+      if (tracks.length >= limit) break;
+    }
+    return (tracks: tracks, playlistId: playlistId, continuation: continuation);
+  }
+
+  /// Fetches one page of YouTube Music "Up Next" radio (`RDAMVM<videoId>`),
+  /// continuing the server-side mix when [continuation] is supplied.
+  Future<({List<Track> tracks, String? playlistId, String? continuation})>
+      fetchRadioPage({
+    required String videoId,
+    String? playlistId,
+    String? continuation,
+    int limit = 40,
+  }) async {
+    final targetPlaylist =
+        (playlistId != null && playlistId.isNotEmpty) ? playlistId : 'RDAMVM$videoId';
     try {
       final res = await _dio.post<Map<String, dynamic>>(
         '${AppConstants.ytMusicBaseUrl}/next',
@@ -505,59 +596,40 @@ class InnerTubeService {
               'clientName': 'WEB_REMIX',
               'clientVersion': '1.20250501.01.00',
               'hl': 'en',
-              'gl': 'US',
+              'gl': 'ID',
+              'visitorData': ?_visitorData,
             },
           },
           'videoId': videoId,
-          'playlistId': 'RDAMVM$videoId',
+          'playlistId': targetPlaylist,
+          'enablePersistentPlaylistPanel': true,
           'isAudioOnly': true,
+          if (continuation != null && continuation.isNotEmpty)
+            'continuation': continuation,
         },
       );
+      final vd = res.data?['responseContext']?['visitorData'] as String?;
+      if (vd != null && vd.isNotEmpty) _visitorData = vd;
 
-      final tabs = res.data?['contents']?['singleColumnMusicWatchNextResultsRenderer']
-          ?['tabbedRenderer']?['watchNextTabbedResultsRenderer']?['tabs'] as List?;
-      if (tabs == null || tabs.isEmpty) return [];
-
-      final contents = tabs.first['tabRenderer']?['content']
-          ?['musicQueueRenderer']?['content']?['playlistPanelRenderer']
-          ?['contents'] as List?;
-      if (contents == null) return [];
-
-      final tracks = <Track>[];
-      for (final item in contents) {
-        final renderer = item['playlistPanelVideoRenderer'];
-        if (renderer == null) continue;
-        final id = renderer['videoId'] as String?;
-        if (id == null || id == videoId) continue;
-
-        final title = _extractRunsText(renderer['title']) ?? 'Unknown';
-        final artist =
-            _extractRunsText(renderer['shortBylineText'])?.split(' • ').first ??
-                'Unknown Artist';
-        final lengthText = _extractRunsText(renderer['lengthText']);
-        final thumbs =
-            renderer['thumbnail']?['thumbnails'] as List<dynamic>?;
-        final art = thumbs != null && thumbs.isNotEmpty
-            ? _upscaleYtThumb(thumbs.last['url'] as String?)
-            : null;
-
-        tracks.add(
-          Track(
-            id: 'yt:$id',
-            title: title,
-            artist: artist,
-            artworkUrl: art,
-            duration: parseDurationText(lengthText),
-            source: TrackSource.youtubeMusic,
-            videoId: id,
-          ),
-        );
-        if (tracks.length >= limit) break;
-      }
-      return tracks;
+      final page = parseRadioResponse(
+        res.data,
+        excludeVideoId: videoId,
+        limit: limit,
+      );
+      return (
+        tracks: page.tracks,
+        playlistId: page.playlistId ?? targetPlaylist,
+        continuation: page.continuation,
+      );
     } catch (_) {
-      return [];
+      return (tracks: const <Track>[], playlistId: null, continuation: null);
     }
+  }
+
+  /// Fetches "Up Next" / Radio recommendations from YouTube Music for auto-queue.
+  Future<List<Track>> fetchRelatedTracks(String videoId, {int limit = 10}) async {
+    final page = await fetchRadioPage(videoId: videoId, limit: limit);
+    return page.tracks;
   }
 
   String _cacheKey(String videoId, bool lowQuality) =>
@@ -1203,14 +1275,14 @@ class InnerTubeService {
     return _extractRunsText(text);
   }
 
-  String? _extractRunsText(dynamic obj) {
+  static String? _extractRunsText(dynamic obj) {
     if (obj is! Map<String, dynamic>) return null;
     final runs = obj['runs'] as List<dynamic>?;
     if (runs == null || runs.isEmpty) return null;
     return runs.map((r) => (r['text'] as String?) ?? '').join();
   }
 
-  String? _upscaleYtThumb(String? url) {
+  static String? _upscaleYtThumb(String? url) {
     if (url == null) return null;
     return url.replaceAll(RegExp(r'=w\d+-h\d+'), '=w544-h544');
   }

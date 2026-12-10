@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/models/track.dart';
 import '../data/services/innertube_service.dart';
+import '../data/services/radio_queue.dart';
 import 'library_controller.dart';
 import 'providers.dart';
 
@@ -49,10 +50,15 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
 
     if (seedCandidates.isNotEmpty) {
       final seed = seedCandidates.first;
-      final related = await _innerTube.fetchRelatedTracks(
+      final rawRelated = await _innerTube.fetchRelatedTracks(
         seed.videoId!,
-        limit: 12,
+        limit: 25,
       );
+      final related = filterRadioCandidates(
+        rawRelated,
+        existing: [seed],
+        seed: seed,
+      ).take(12).toList();
       if (related.isNotEmpty) {
         shelves.add(
           HomeShelf(

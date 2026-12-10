@@ -374,7 +374,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             onTap: () {
                               ref
                                   .read(playerControllerProvider.notifier)
-                                  .playTrack(track, contextQueue: _results);
+                                  .playTrack(track);
                               unawaited(ref
                                   .read(libraryControllerProvider.notifier)
                                   .recordSearchPick(track,
@@ -411,10 +411,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   Widget _buildHistory(List<SearchHistoryEntry> history) {
     final c = context.senritsu;
     final library = ref.read(libraryControllerProvider.notifier);
-    final historyTracks = [
-      for (final e in history)
-        if (e is TrackHistoryEntry) e.track,
-    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -455,7 +451,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     onTap: () {
                       ref
                           .read(playerControllerProvider.notifier)
-                          .playTrack(track, contextQueue: historyTracks);
+                          .playTrack(track);
                       unawaited(library.recordSearchPick(track));
                     },
                   ),

@@ -252,6 +252,16 @@ class _FakeInnerTube extends InnerTubeService {
   }
 
   @override
+  Future<({List<Track> tracks, String? playlistId, String? continuation})>
+      fetchRadioPage({
+    required String videoId,
+    String? playlistId,
+    String? continuation,
+    int limit = 40,
+  }) async =>
+      (tracks: const <Track>[], playlistId: null, continuation: null);
+
+  @override
   Future<void> preResolve(
     String videoId, {
     List<String> pipedInstances = const [],
