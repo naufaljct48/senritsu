@@ -392,6 +392,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   static const int _initialRadioCount = 18;
   static const int _refillRadioCount = 15;
   static const int _radioRefillThreshold = 2;
+  static const int maxRadioHistoryBehind = 40;
+  static const int _maxRetiredRadioHistory = 100;
 
   bool _radioMode = false;
   int _radioEpoch = 0;
@@ -399,6 +401,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   String? _radioPlaylistId;
   String? _radioContinuation;
   Future<void>? _radioFillFuture;
+  final List<Track> _trimmedRadioHistory = [];
   bool _isAdvancing = false;
   DateTime _lastPositionEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Duration _lastEmittedPosition = Duration.zero;
@@ -450,6 +453,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _radioContinuation = null;
     _radioFillFuture = null;
     _radioFillEpoch = -1;
+    _trimmedRadioHistory.clear();
   }
 
   /// Appends deduplicated YouTube Music radio tracks in the background,
@@ -500,7 +504,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
     var fresh = filterRadioCandidates(
       page.tracks,
-      existing: state.queue,
+      existing: [..._trimmedRadioHistory, ...state.queue],
       seed: state.currentTrack,
     );
 
@@ -518,7 +522,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       if (!mounted || epoch != _radioEpoch) return;
       fresh = filterRadioCandidates(
         page.tracks,
-        existing: state.queue,
+        existing: [..._trimmedRadioHistory, ...state.queue],
         seed: state.currentTrack,
       );
     }
@@ -538,9 +542,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
 
     if (enableRadio) _radioMode = true;
-    final updatedQueue = [...state.queue, ...toAdd];
+    var updatedQueue = [...state.queue, ...toAdd];
+    var nextIndex = state.currentIndex;
+    if (nextIndex > maxRadioHistoryBehind) {
+      final drop = nextIndex - maxRadioHistoryBehind;
+      _trimmedRadioHistory.addAll(updatedQueue.sublist(0, drop));
+      if (_trimmedRadioHistory.length > _maxRetiredRadioHistory) {
+        _trimmedRadioHistory.removeRange(
+          0,
+          _trimmedRadioHistory.length - _maxRetiredRadioHistory,
+        );
+      }
+      updatedQueue = updatedQueue.sublist(drop);
+      nextIndex -= drop;
+    }
     _nextPlanner.invalidate();
-    state = state.copyWith(queue: updatedQueue);
+    state = state.copyWith(queue: updatedQueue, currentIndex: nextIndex);
     _saveSession();
     logEvent(
       'player',
@@ -552,10 +569,16 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   void _maybeTopUpRadio(String seedVideoId, {required int epoch}) {
     if (!_radioMode || epoch != _radioEpoch) return;
+    final isInitial = _radioPlaylistId == null && state.queue.length <= 1;
+    // Once seeded, respect Repeat All and avoid refilling mid-shuffle just
+    // because a random jump landed near the tail index.
+    if (!isInitial &&
+        (state.repeatMode == SenritsuRepeatMode.all || state.shuffle)) {
+      return;
+    }
     final remaining = state.queue.length - 1 - state.currentIndex;
     if (remaining > _radioRefillThreshold) return;
-    final count =
-        _radioPlaylistId == null ? _initialRadioCount : _refillRadioCount;
+    final count = isInitial ? _initialRadioCount : _refillRadioCount;
     unawaited(
       _fillRadioQueue(seedVideoId, epoch: epoch, targetCount: count)
           .catchError((Object _) {}),

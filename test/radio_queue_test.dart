@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,7 @@ import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/radio_queue.dart';
 import 'package:senritsu/data/storage/local_storage.dart';
+import 'package:senritsu/state/home_feed_controller.dart';
 import 'package:senritsu/state/player_controller.dart';
 import 'package:senritsu/state/providers.dart';
 import 'package:senritsu/state/theme_controller.dart';
@@ -144,6 +146,12 @@ class _FakeRadioInnerTube extends InnerTubeService {
     List<String> pipedInstances = const [],
     bool lowQuality = false,
   }) async {}
+
+  @override
+  Future<List<HomeShelf>> fetchYtMusicHomeShelves() async => const [];
+
+  @override
+  Future<List<Track>> searchSongs(String query, {int limit = 15}) async => const [];
 }
 
 class _FakeLyrics extends LyricsService {
@@ -207,6 +215,8 @@ void main() {
         _track('yt:dup2', 'Sobakasu [Live 1996]', artist: 'JUDY AND MARY'),
         _track('yt:dup3', 'Sobakasu - Remastered 2020', artist: 'JUDY AND MARY'),
         _track('yt:dup4', 'JUDY AND MARY - Sobakasu', artist: 'JUDY AND MARY'),
+        _track('yt:dup4b', 'JUDY AND MARY - Sobakasu', artist: 'Judy & Mary'),
+        _track('yt:dup4c', 'Judy ＆ Mary - Sobakasu', artist: 'JUDY AND MARY'),
         _track('yt:dup5', 'そばかす - Sobakasu', artist: 'Judy & Mary'),
         _track('yt:ok1', 'Over Drive', artist: 'Judy & Mary'),
         _track('yt:ok2', '遥か彼方 - Haruka Kanata', artist: 'ASIAN KUNG-FU GENERATION'),
@@ -520,6 +530,114 @@ void main() {
         h.container.read(playerControllerProvider).queue.map((t) => t.id),
         ['yt:seed'],
       );
+    });
+
+    test('still fills initially but skips mid-queue top-up under repeat-all and shuffle',
+        () async {
+      final h = _makeHarness();
+      h.innerTube.handler = (req) async => (
+            tracks: [
+              _track('yt:r1', 'Alpha', videoId: 'r1'),
+              _track('yt:r2', 'Beta', videoId: 'r2'),
+              _track('yt:r3', 'Gamma', videoId: 'r3'),
+            ],
+            playlistId: 'RDAMVMseed',
+            continuation: 'tok2',
+          );
+
+      // Enable repeat-all (off -> all).
+      h.controller.cycleRepeatMode();
+      await h.controller.playTrack(_track('yt:seed', 'Sobakasu', videoId: 'seed'));
+      await _flush();
+      expect(h.innerTube.requests, hasLength(1));
+
+      await h.controller.jumpToQueueIndex(2);
+      await _flush();
+      expect(h.innerTube.requests, hasLength(1));
+
+      // Switch back to repeat-off (all -> one -> off) and turn on shuffle.
+      h.controller.cycleRepeatMode();
+      h.controller.cycleRepeatMode();
+      h.controller.toggleShuffle();
+      await h.controller.jumpToQueueIndex(3);
+      await _flush();
+      expect(h.innerTube.requests, hasLength(1));
+    });
+
+    test('trims old radio history past limit while still excluding trimmed tracks',
+        () async {
+      final h = _makeHarness();
+      final longList = [
+        for (var i = 0; i < 45; i++) _track('yt:h$i', 'History Song $i', videoId: 'h$i'),
+      ];
+      h.innerTube.handler = (req) async => (
+            tracks: [
+              _track('yt:h0', 'History Song 0', videoId: 'h0'),
+              _track('yt:fresh1', 'Brand New One', videoId: 'fresh1'),
+              _track('yt:fresh2', 'Brand New Two', videoId: 'fresh2'),
+            ],
+            playlistId: 'RDAMVMh44',
+            continuation: 'tokNext',
+          );
+
+      await h.controller.playTrack(longList.last, contextQueue: longList);
+      await _flush();
+      await h.controller.skipToNext();
+      await _flush();
+
+      final s = h.container.read(playerControllerProvider);
+      // After reaching index 44 and trimming to keep 40 tracks behind it,
+      // h0..h3 were dropped (shifting index 44 -> 40) before advancing to 41.
+      expect(s.currentIndex, PlayerController.maxRadioHistoryBehind + 1);
+      expect(s.queue.any((t) => t.id == 'yt:h0'), isFalse);
+      expect(s.queue.map((t) => t.id), containsAll(['yt:fresh1', 'yt:fresh2']));
+
+      // Advancing to the last track tries to re-introduce trimmed h0, which stays filtered.
+      await h.controller.jumpToQueueIndex(s.queue.length - 1);
+      await _flush();
+      expect(
+        h.container.read(playerControllerProvider).queue.any((t) => t.id == 'yt:h0'),
+        isFalse,
+      );
+    });
+  });
+
+  group('HomeFeedController hydration race', () {
+    test('prepends Similar-to shelf once LibraryController finishes hydrating',
+        () async {
+      final recent = _track('yt:seed', 'Sobakasu', videoId: 'seed');
+      SharedPreferences.setMockInitialValues({
+        'recent_tracks': jsonEncode([recent.toJson()]),
+      });
+      final innerTube = _FakeRadioInnerTube()
+        ..handler = (req) async => (
+              tracks: [
+                _track('yt:dup', 'Sobakasu (Cover by X)', videoId: 'dup'),
+                _track('yt:r1', 'Over Drive', videoId: 'r1'),
+              ],
+              playlistId: 'RDAMVMseed',
+              continuation: null,
+            );
+      final container = ProviderContainer(
+        overrides: [
+          innerTubeServiceProvider.overrideWithValue(innerTube),
+          localStorageProvider.overrideWithValue(LocalStorage()),
+        ],
+      );
+      addTearDown(() async {
+        await _flush();
+        container.dispose();
+      });
+
+      // Reading homeFeedControllerProvider triggers initial refresh before LibraryController hydrates.
+      container.read(homeFeedControllerProvider);
+      await _flush();
+
+      final shelves = container.read(homeFeedControllerProvider).shelves;
+      expect(shelves, hasLength(1));
+      expect(shelves.first.title, 'Similar to "Sobakasu"');
+      expect(shelves.first.tracks.map((t) => t.id), ['yt:r1']);
+      expect(innerTube.requests, hasLength(1));
     });
   });
 }

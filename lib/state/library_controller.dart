@@ -54,6 +54,7 @@ class LibraryState {
   final List<String> pipedInstances;
   final bool isSyncingSpotify;
   final bool isSyncingYtMusic;
+  final bool isHydrated;
 
   const LibraryState({
     this.likedTracks = const [],
@@ -70,6 +71,7 @@ class LibraryState {
     this.pipedInstances = AppConstants.defaultPipedInstances,
     this.isSyncingSpotify = false,
     this.isSyncingYtMusic = false,
+    this.isHydrated = false,
   });
 
   bool isLiked(String trackId) => likedTracks.any((t) => t.id == trackId);
@@ -98,6 +100,7 @@ class LibraryState {
     List<String>? pipedInstances,
     bool? isSyncingSpotify,
     bool? isSyncingYtMusic,
+    bool? isHydrated,
   }) {
     return LibraryState(
       likedTracks: likedTracks ?? this.likedTracks,
@@ -119,6 +122,7 @@ class LibraryState {
       pipedInstances: pipedInstances ?? this.pipedInstances,
       isSyncingSpotify: isSyncingSpotify ?? this.isSyncingSpotify,
       isSyncingYtMusic: isSyncingYtMusic ?? this.isSyncingYtMusic,
+      isHydrated: isHydrated ?? this.isHydrated,
     );
   }
 }
@@ -154,6 +158,7 @@ class LibraryController extends StateNotifier<LibraryState> {
       _spotify.setCapturedToken(spTok, expiryMs: spExp);
     }
 
+    if (!mounted) return;
     state = state.copyWith(
       likedTracks: liked,
       recentTracks: recent,
@@ -168,6 +173,7 @@ class LibraryController extends StateNotifier<LibraryState> {
       ytMusicConnected: _innerTube.isAuthenticated,
       ytMusicAccountName: ytAccountName,
       pipedInstances: piped,
+      isHydrated: true,
     );
 
     if (spDc != null && spDc.isNotEmpty && !_spotify.hasValidToken) {

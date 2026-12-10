@@ -142,7 +142,6 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       if (target != null &&
           (position - target).abs() < const Duration(milliseconds: 1500)) {
         _positionOverride = null;
-        _previousDuration = null;
       }
     });
 

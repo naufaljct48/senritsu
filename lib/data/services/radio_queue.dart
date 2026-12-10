@@ -60,6 +60,10 @@ String _foldPunctuation(String input) => input
 String _compactKey(String input) =>
     input.replaceAll(_nonWordRe, ' ').trim();
 
+String _artistKey(String input) => _compactKey(
+      _foldPunctuation(input).replaceAll('＆', '&').replaceAll('&', ' and '),
+    );
+
 String _stripTitleDecorations(String segment, {String? artistKey}) {
   var s = segment.trim();
   // Remove bracketed version tags anywhere and any trailing parenthetical qualifiers.
@@ -79,7 +83,7 @@ String _stripTitleDecorations(String segment, {String? artistKey}) {
   s = s.replaceAll(_trailingFeatRe, '').trim();
   if (artistKey != null && artistKey.isNotEmpty) {
     final parts = s.split(_separatorRe);
-    if (parts.length >= 2 && _compactKey(parts.first) == artistKey) {
+    if (parts.length >= 2 && _artistKey(parts.first) == artistKey) {
       s = parts.sublist(1).join(' - ').trim();
     }
   }
@@ -90,14 +94,14 @@ String _stripTitleDecorations(String segment, {String? artistKey}) {
 /// takes, remasters, and bilingual `JP - Romaji` duplicates share a key.
 Set<String> trackTitleKeys(Track track) {
   final folded = _foldPunctuation(track.title);
-  final artistKey = _compactKey(_foldPunctuation(track.artist));
+  final artistKey = _artistKey(track.artist);
   final parts = folded.split(_separatorRe);
 
   final keptParts = <String>[];
   for (var i = 0; i < parts.length; i++) {
     final raw = parts[i].trim();
     if (raw.isEmpty) continue;
-    if (i == 0 && parts.length >= 2 && artistKey.isNotEmpty && _compactKey(raw) == artistKey) {
+    if (i == 0 && parts.length >= 2 && artistKey.isNotEmpty && _artistKey(raw) == artistKey) {
       continue;
     }
     if (keptParts.isNotEmpty &&
