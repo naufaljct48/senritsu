@@ -1,22 +1,30 @@
 version: 2
 updates:
+  # One PR a month for Flutter packages. Major versions need code changes,
+  # so they are skipped here and done by hand when needed.
   - package-ecosystem: pub
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 1
     commit-message:
       prefix: chore(deps)
     groups:
-      pub-minor-patch:
-        update-types:
-          - minor
-          - patch
+      pub:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
+  # One PR a month for all workflow actions.
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 1
     commit-message:
       prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]
