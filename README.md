@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/preview.png" width="100%" alt="Senritsu screenshots: now playing, synced lyrics with romanization, immersive cover mode, and search">
+  <img src="docs/screenshots/preview.png" width="100%" alt="Senritsu screenshots: now playing, synced lyrics with romanization, immersive cover mode, search, and an artist page">
 </p>
 
 ## What it does

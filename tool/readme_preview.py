@@ -3,7 +3,7 @@ import os
 from PIL import Image, ImageDraw
 
 DIR = "docs/screenshots"
-NAMES = ["player", "lyrics", "immersive", "search"]
+NAMES = ["player", "lyrics", "immersive", "search", "artist"]
 W, RADIUS, GAP, MARGIN = 360, 34, 28, 14
 _w, _h = Image.open(f"{DIR}/{NAMES[0]}.png").size
 H = round(W * _h / _w)
