@@ -4,16 +4,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:reicons/reicons.dart';
+import 'core/app_log.dart';
 import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/glass_card.dart';
 import 'data/models/theme_settings.dart';
+import 'data/services/update_service.dart';
 import 'features/home/home_screen.dart';
 import 'features/library/library_screen.dart';
 import 'features/player/fluid_background.dart';
 import 'features/player/mini_player.dart';
 import 'features/search/search_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'features/settings/update_dialog.dart';
 import 'features/splash/splash_overlay.dart';
 import 'state/player_controller.dart';
 import 'state/providers.dart';
@@ -88,6 +91,26 @@ class _MainShellState extends ConsumerState<_MainShell> {
       final mb = ref.read(themeControllerProvider).maxStreamCacheMb;
       ref.read(audioHandlerProvider).setMaxStreamCacheMb(mb);
     });
+  }
+
+  // Runs once per launch, after the splash overlay has gone (it only shows once).
+  Future<void> _checkForUpdate() async {
+    try {
+      final update = await fetchAppUpdate();
+      logEvent(
+        'update',
+        update == null
+            ? 'none'
+            : 'current=${AppConstants.appVersion} latest=${update.version}',
+      );
+      if (update == null) return;
+      final skipped =
+          await ref.read(localStorageProvider).getSkippedUpdateVersion();
+      if (update.version == skipped || !mounted) return;
+      await showUpdateDialog(context, update);
+    } catch (e) {
+      logEvent('update', 'error=${sanitizeLogError(e)}');
+    }
   }
 
   void _selectTab(int next) {
@@ -249,7 +272,10 @@ class _MainShellState extends ConsumerState<_MainShell> {
             ),
             if (_showSplash)
               SplashOverlay(
-                onFinished: () => setState(() => _showSplash = false),
+                onFinished: () {
+                  setState(() => _showSplash = false);
+                  _checkForUpdate();
+                },
               ),
           ],
         ),

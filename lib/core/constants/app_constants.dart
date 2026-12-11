@@ -1,7 +1,8 @@
 class AppConstants {
   static const String appName = 'Senritsu';
   static const String appSubtitle = '旋律';
-  static const String appVersion = '0.1.9';
+  static const String appVersion = '0.1.9'; // x-release-please-version
+  static const String githubRepo = 'naufaljct48/senritsu';
 
   // InnerTube (YouTube Music)
   static const String ytMusicBaseUrl = 'https://music.youtube.com/youtubei/v1';

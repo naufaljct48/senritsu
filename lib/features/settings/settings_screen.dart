@@ -13,6 +13,7 @@ import '../../core/widgets/glass_card.dart';
 import '../../data/models/theme_settings.dart';
 import '../../data/models/track.dart';
 import '../../data/services/network_type.dart';
+import '../../data/services/update_service.dart';
 import '../../state/download_controller.dart';
 import '../../state/home_feed_controller.dart';
 import '../../state/library_controller.dart';
@@ -22,6 +23,7 @@ import '../../state/theme_controller.dart';
 import '../auth/account_login_webview.dart';
 import '../player/mini_player.dart';
 import 'diagnostic_log_screen.dart';
+import 'update_dialog.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -37,6 +39,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int _cacheBytes = 0;
   int _cacheTracks = 0;
   NetworkKind? _network;
+  bool _checkingUpdate = false;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -99,7 +102,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _openGitHub(BuildContext context) async {
     HapticFeedback.lightImpact();
-    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+    const repoUrl = 'https://github.com/${AppConstants.githubRepo}';
     try {
       await InAppBrowser.openWithSystemBrowser(url: WebUri(repoUrl));
     } catch (_) {
@@ -112,9 +115,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  Future<void> _checkForUpdates(BuildContext context) async {
+    if (_checkingUpdate) return;
+    _checkingUpdate = true;
+    HapticFeedback.selectionClick();
+    try {
+      final update = await fetchAppUpdate();
+      if (!context.mounted) return;
+      if (update != null) {
+        await showUpdateDialog(context, update);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("You're on the latest version.")),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Couldn't check for updates.")),
+        );
+      }
+    } finally {
+      _checkingUpdate = false;
+    }
+  }
+
   Future<void> _copyGitHub(BuildContext context) async {
     HapticFeedback.selectionClick();
-    const repoUrl = 'https://github.com/naufaljct48/senritsu';
+    const repoUrl = 'https://github.com/${AppConstants.githubRepo}';
     await Clipboard.setData(const ClipboardData(text: repoUrl));
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -689,6 +717,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     onTap: () => _openGitHub(context),
                     onLongPress: () => _copyGitHub(context),
+                  ),
+                  const InsetGroupDivider(),
+                  _SettingsRow(
+                    leading: Icon(
+                      ReiconIcons.refresh,
+                      size: 17.5,
+                      color: c.accentSky,
+                    ),
+                    title: 'Check for updates',
+                    subtitle: 'v${AppConstants.appVersion}',
+                    trailing: Icon(
+                      ReiconIcons.chevronRight,
+                      size: 16,
+                      color: c.inkMuted,
+                    ),
+                    onTap: () => _checkForUpdates(context),
                   ),
                 ],
               ),
