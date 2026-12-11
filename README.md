@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://naufaljct48.github.io/senritsu/">Website</a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/preview.png" width="100%" alt="Senritsu screenshots: now playing, synced lyrics with romanization, immersive cover mode, search, and an artist page">
 </p>
 
