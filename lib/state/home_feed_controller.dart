@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import '../data/models/track.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/radio_queue.dart';

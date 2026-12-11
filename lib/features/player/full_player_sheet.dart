@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1055,7 +1055,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       );
                     },
                     onReorderStart: (_) => HapticFeedback.mediumImpact(),
-                    onReorder: (oldIndex, newIndex) {
+                    onReorderItem: (oldIndex, newIndex) {
                       HapticFeedback.selectionClick();
                       ref
                           .read(playerControllerProvider.notifier)

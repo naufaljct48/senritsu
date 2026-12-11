@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import '../core/app_log.dart';
 import '../data/models/track.dart';
 import '../data/services/audio_handler.dart';
@@ -182,6 +183,7 @@ class DownloadController extends StateNotifier<DownloadState> {
   Future<void> refresh() => _serial(_refreshNow);
 
   Future<void> _refreshNow() async {
+    if (!mounted) return;
     await _ensureIndex();
     final ids = await _audioHandler.listDownloadedIds();
     final (bytes, _) = await _audioHandler.getDownloadsStats();
@@ -259,8 +261,10 @@ class DownloadController extends StateNotifier<DownloadState> {
         logEvent('download', 'failed vid=$vid reason=$reason');
       }
       await _serial(() async {
+        if (!mounted) return;
         if (ok) {
           await _ensureIndex();
+          if (!mounted) return;
           _index = addDownloadedTrack(_index, resolved);
           await _storage.saveDownloadedTracks(_index);
         }
@@ -306,7 +310,9 @@ class DownloadController extends StateNotifier<DownloadState> {
   /// [removeDownload] resolves if the audio source was changed afterwards.
   Future<void> removeDownloadById(String videoId) => _serial(() async {
         await _audioHandler.removeOfflineDownload(videoId);
+        if (!mounted) return;
         await _ensureIndex();
+        if (!mounted) return;
         final key = downloadKey(videoId);
         _index = _index.where((t) => _entryKey(t) != key).toList();
         await _storage.saveDownloadedTracks(_index);
@@ -316,7 +322,9 @@ class DownloadController extends StateNotifier<DownloadState> {
 
   Future<void> clearAllDownloads() => _serial(() async {
         await _audioHandler.clearAllDownloads();
+        if (!mounted) return;
         await _ensureIndex();
+        if (!mounted) return;
         _index = const [];
         await _storage.saveDownloadedTracks(_index);
         await _refreshNow();

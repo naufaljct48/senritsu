@@ -88,12 +88,10 @@ class LocalStreamProxy {
   /// [idleTimeout]: upstream stall limit; no response headers / no body bytes
   /// for this long fails the download job.
   LocalStreamProxy({
-    Directory? cacheDir,
-    Directory? downloadsDir,
-    Duration idleTimeout = const Duration(seconds: 30),
-  })  : _cacheDir = cacheDir,
-        _downloadsDir = downloadsDir,
-        _idleTimeout = idleTimeout;
+    this._cacheDir,
+    this._downloadsDir,
+    this._idleTimeout = const Duration(seconds: 30),
+  });
   final HttpClient _client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 12);
   final Duration _idleTimeout;

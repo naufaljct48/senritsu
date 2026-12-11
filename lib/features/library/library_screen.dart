@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:reicons/reicons.dart';
@@ -253,7 +253,7 @@ class LibraryScreen extends ConsumerWidget {
                   );
                 },
                 onReorderStart: (_) => HapticFeedback.mediumImpact(),
-                onReorder: (oldIndex, newIndex) {
+                onReorderItem: (oldIndex, newIndex) {
                   HapticFeedback.selectionClick();
                   ref
                       .read(libraryControllerProvider.notifier)
@@ -887,7 +887,7 @@ class _TrackCollectionScreen extends ConsumerWidget {
                         );
                       },
                       onReorderStart: (_) => HapticFeedback.mediumImpact(),
-                      onReorder: (oldIndex, newIndex) {
+                      onReorderItem: (oldIndex, newIndex) {
                         HapticFeedback.selectionClick();
                         onReorderTrack!(oldIndex, newIndex);
                       },

@@ -422,7 +422,7 @@ class SpotifyService {
           final nextHash = operationName == 'searchTracks'
               ? _searchTracksHash
               : _profileAttributesHash;
-          return _pathfinderQuery(
+          return await _pathfinderQuery(
             operationName: operationName,
             sha256Hash: nextHash,
             variables: variables,

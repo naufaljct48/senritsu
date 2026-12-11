@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import '../core/app_log.dart';
 import '../data/models/lyric_line.dart';
 import '../data/models/track.dart';
@@ -841,19 +842,17 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   }
 
   /// Computes the updated [currentIndex] after moving a queue item from [oldIndex]
-  /// to [newIndex] (using Flutter's ReorderableListView index convention).
+  /// to [newIndex] (using Flutter's `onReorderItem` post-removal index convention).
   static int computeReorderedCurrentIndex(
     int currentIndex,
     int oldIndex,
     int newIndex,
   ) {
-    var target = newIndex;
-    if (target > oldIndex) target -= 1;
-    if (currentIndex == oldIndex) return target;
-    if (oldIndex < currentIndex && target >= currentIndex) {
+    if (currentIndex == oldIndex) return newIndex;
+    if (oldIndex < currentIndex && newIndex >= currentIndex) {
       return currentIndex - 1;
     }
-    if (oldIndex > currentIndex && target <= currentIndex) {
+    if (oldIndex > currentIndex && newIndex <= currentIndex) {
       return currentIndex + 1;
     }
     return currentIndex;
@@ -864,16 +863,14 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (oldIndex < 0 ||
         oldIndex >= state.queue.length ||
         newIndex < 0 ||
-        newIndex > state.queue.length) {
+        newIndex >= state.queue.length ||
+        oldIndex == newIndex) {
       return;
     }
-    var target = newIndex;
-    if (target > oldIndex) target -= 1;
-    if (oldIndex == target) return;
 
     final updated = List<Track>.from(state.queue);
     final moved = updated.removeAt(oldIndex);
-    updated.insert(target, moved);
+    updated.insert(newIndex, moved);
 
     final nextCurrent = computeReorderedCurrentIndex(
       state.currentIndex,
@@ -1407,6 +1404,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       // One failure arrives as several mpv lines plus maybe a proxy report,
       // and an end-of-file; let them land before the reopen.
       await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!current()) return;
       final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
       if (current()) {
         reopened = await _audioHandler.playFromCacheIfAvailable(
@@ -1503,6 +1501,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final queued = nextIdx == null ? null : state.queue[nextIdx];
     final lib = _ref.read(libraryControllerProvider);
     final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
+    if (!mounted) return;
     if (nextIdx != null && queued != null) {
       final nextTrack = await _ref
           .read(libraryControllerProvider.notifier)

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:senritsu/data/services/romanizer_service.dart';
 import 'package:senritsu/features/player/fluid_background.dart';

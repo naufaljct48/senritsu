@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:senritsu/data/models/playlist.dart';
 import 'package:senritsu/data/models/theme_settings.dart';
@@ -264,14 +264,18 @@ void main() {
 
   group('PlayerController queue reordering', () {
     test('keeps currentIndex locked to active track across drag directions', () {
-      // Moving currently playing track (idx 1) down past idx 3 (Flutter newIndex=4 -> target=3)
-      expect(PlayerController.computeReorderedCurrentIndex(1, 1, 4), 3);
+      // Moving currently playing track (idx 1) down to idx 3 (onReorderItem post-removal index)
+      expect(PlayerController.computeReorderedCurrentIndex(1, 1, 3), 3);
       // Moving track from below (idx 3) above current (idx 1) -> current shifts to 2
       expect(PlayerController.computeReorderedCurrentIndex(1, 3, 0), 2);
       // Moving track from above (idx 0) below current (idx 2) -> current shifts to 1
-      expect(PlayerController.computeReorderedCurrentIndex(2, 0, 4), 1);
+      expect(PlayerController.computeReorderedCurrentIndex(2, 0, 3), 1);
+      // Moving track from above (idx 0) to right after current (idx 2) -> current shifts to 1
+      expect(PlayerController.computeReorderedCurrentIndex(2, 0, 2), 1);
+      // Moving track from above (idx 0) to right before current (idx 2) -> current stays at 2
+      expect(PlayerController.computeReorderedCurrentIndex(2, 0, 1), 2);
       // Moving two tracks both below current -> current stays untouched
-      expect(PlayerController.computeReorderedCurrentIndex(0, 2, 4), 0);
+      expect(PlayerController.computeReorderedCurrentIndex(0, 2, 3), 0);
     });
   });
 

@@ -80,7 +80,7 @@ A Windows target is in the repo. It is experimental and not tested regularly.
 
 ## Build from source
 
-Requires the Flutter stable channel (Dart 3.11 or newer).
+Requires the Flutter stable channel (Dart 3.14 or newer).
 
 ```sh
 flutter pub get

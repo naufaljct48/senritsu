@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import '../data/models/theme_settings.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/network_type.dart';

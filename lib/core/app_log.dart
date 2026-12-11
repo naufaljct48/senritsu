@@ -184,14 +184,13 @@ class AppLog {
   final ValueNotifier<int> _revision = ValueNotifier<int>(0);
 
   AppLog({
-    Future<Directory> Function()? directoryProvider,
+    this._directoryProvider,
     this.maxEntries = defaultMaxEntries,
     this.maxFileBytes = defaultMaxFileBytes,
     this.flushInterval = defaultFlushInterval,
     DateTime Function()? now,
   })  : assert(maxEntries > 0),
         assert(maxFileBytes > 0),
-        _directoryProvider = directoryProvider,
         _now = now ?? DateTime.now,
         _ring = List<LogEntry?>.filled(maxEntries, null);
 

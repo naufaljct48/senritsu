@@ -22,7 +22,7 @@ Will be declined:
 
 ## Setup
 
-You need Flutter 3.41.5 (stable), the version CI uses. Newer Flutter releases deprecate APIs this code still uses and need a newer Gradle.
+You need Flutter 3.50.3 (stable), the version CI uses. Newer Flutter releases may deprecate APIs or need a newer Gradle.
 
 ```sh
 flutter pub get
