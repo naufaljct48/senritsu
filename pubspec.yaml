@@ -51,7 +51,7 @@ dependencies:
   flutter_inappwebview: ^6.1.5
   lpinyin: ^2.0.3
   crypto: ^3.0.8
-  flutter_svg: ^2.3.4
+  flutter_svg: ^2.5.1
 
 dev_dependencies:
   flutter_test:
