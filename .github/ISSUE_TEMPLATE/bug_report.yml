@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in Senritsu does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go through private reporting, not here. See SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Describe what went wrong and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Search for ...
+        2. Tap ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: Shown in Settings, under "Check for updates" and at the bottom of the screen.
+      placeholder: v0.1.9
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - iOS (sideloaded)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: Pixel 7, Android 15
+  - type: dropdown
+    id: source
+    attributes:
+      label: Source involved
+      options:
+        - YouTube Music
+        - Spotify
+        - Both / not sure
+  - type: textarea
+    id: log
+    attributes:
+      label: Diagnostic log
+      description: |
+        Optional, but it helps a lot. In the app: Settings > More > Diagnostic Log > Copy, then paste it here.
+        The app removes cookies and tokens from the log, but skim it before posting.
+      render: text
+  - type: checkboxes
+    id: searched
+    attributes:
+      label: Existing issues
+      options:
+        - label: I searched existing issues and this has not been reported yet.
+          required: true

@@ -10,11 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/player.png" width="19%" alt="Now playing screen">
-  <img src="docs/screenshots/lyrics.png" width="19%" alt="Synced lyrics with romanization">
-  <img src="docs/screenshots/immersive.png" width="19%" alt="Immersive cover mode">
-  <img src="docs/screenshots/search.png" width="19%" alt="Search across YT Music and Spotify">
-  <img src="docs/screenshots/artist.png" width="19%" alt="Artist page">
+  <img src="docs/screenshots/preview.png" width="100%" alt="Senritsu screenshots: now playing, synced lyrics with romanization, immersive cover mode, search across YT Music and Spotify, and an artist page">
 </p>
 
 ## What it does
@@ -51,21 +47,28 @@
 
 ## Install
 
+Builds are published on the [latest release](https://github.com/naufaljct48/senritsu/releases/latest) page. The app tells you when a newer release exists.
+
 ### iPhone (sideload, no Mac needed)
 
-1. Open [Actions → Build iOS Unsigned IPA](../../actions/workflows/build_ios.yml) and pick the latest successful run.
-2. Download the `Senritsu-iOS-Unsigned-IPA` artifact and unzip it.
-3. Install `Senritsu-unsigned.ipa` with [Sideloadly](https://sideloadly.io) or [SideStore](https://sidestore.io).
+1. Download `Senritsu-vX.Y.Z-unsigned.ipa` from the [latest release](https://github.com/naufaljct48/senritsu/releases/latest).
+2. Install it with [Sideloadly](https://sideloadly.io) or [SideStore](https://sidestore.io).
 
-Every push to `main` produces a new build. Artifacts need a signed-in GitHub account and are kept for 30 days; fork the repo to build your own.
+Every push to `main` also builds an IPA as an [Actions artifact](../../actions/workflows/build_ios.yml) (signed-in GitHub account needed, kept for 30 days) if you want something newer than the last release.
 
 ### Android
+
+Download `Senritsu-vX.Y.Z.apk` from the [latest release](https://github.com/naufaljct48/senritsu/releases/latest) and install it. Later releases install over it as updates.
+
+If you run an APK you built yourself, uninstall it once before installing a release APK: the signing keys differ, so Android refuses the update.
+
+To build it yourself:
 
 ```sh
 flutter build apk --release
 ```
 
-The APK is written to `build/app/outputs/flutter-apk/app-release.apk`.
+The APK is written to `build/app/outputs/flutter-apk/app-release.apk`. Without `android/key.properties` it is signed with your local debug key.
 
 ### Windows
 
@@ -107,6 +110,32 @@ Remove-Item -Recurse -Force build\ipa\_tmp
 
 If a run fails: `gh run view $runId --log-failed`.
 
+## Releasing
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please). Don't bump versions or push tags by hand.
+
+1. Land changes on `main` with [Conventional Commit](https://www.conventionalcommits.org) messages. `fix:` bumps the patch version, `feat:` bumps the minor version, and a breaking change (`feat!:`) also bumps the minor version while the app is below 1.0. `docs:`, `chore:`, `ci:` and the like don't trigger a release.
+2. On every push to `main`, the [Release workflow](.github/workflows/release.yml) opens or updates one release PR. It bumps `version:` in `pubspec.yaml` (including the `+N` build number, which becomes the Android versionCode), `appVersion` in `lib/core/constants/app_constants.dart`, and `CHANGELOG.md`.
+3. Merge the release PR to ship. release-please tags `vX.Y.Z` and publishes the GitHub Release, then the same workflow run builds the signed APK and the unsigned IPA from that tag and attaches them.
+
+The release exists before its files do: builds take about 15 minutes, and until they finish the release has no APK or IPA attached.
+
+One-time repository setting: Settings → Actions → General → Workflow permissions → enable "Allow GitHub Actions to create and approve pull requests". Without it release-please cannot open the release PR. PRs opened by GitHub Actions don't start other workflows, so PR checks don't run on the release PR by themselves; if branch protection requires them, close and reopen the PR to start them.
+
+The APK needs four repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Without them the release ships the IPA only.
+
+- The keystore must stay the same forever. A release signed with a different key cannot update existing Android installs.
+- Anyone running a locally built (debug-signed) APK has to uninstall it once before installing the first release-signed APK.
+
+Create a keystore, then base64 it for the secret (Windows PowerShell):
+
+```powershell
+keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias senritsu
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("release.jks"))
+```
+
+Keep `release.jks` and its passwords somewhere safe outside the repo.
+
 ## How it works
 
 Senritsu has no server of its own. Everything runs on the device.
@@ -119,9 +148,13 @@ Senritsu has no server of its own. Everything runs on the device.
 
 YouTube changes its clients from time to time. When playback stops working, the client definitions in `lib/data/services/stream_selection.dart` are the first place to look.
 
-## Notice
+## Contributing
 
-Senritsu is an unofficial, personal project. It is not affiliated with, endorsed by, or supported by Google, YouTube or Spotify. It hosts no content: audio, artwork and metadata come straight from those services to your device. Using it may be against their terms of service, and that is your responsibility.
+Bug fixes and improvements are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## Disclaimer
+
+Senritsu is an unofficial, personal project. It is not affiliated with, endorsed by, or supported by Google, YouTube or Spotify. YouTube, YouTube Music and Spotify are trademarks of their respective owners. It hosts no content: audio, artwork and metadata come straight from those services to your device. Using it may be against their terms of service, and that is your responsibility, as is following the law where you live. The app is provided as is, without warranty of any kind, under the MIT License.
 
 ## License
 

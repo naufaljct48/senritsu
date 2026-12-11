@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to Senritsu.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Senritsu has no server, no accounts of its own and no tracking, and it will stay that way. See CONTRIBUTING.md for what is in scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
