@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -26,6 +27,10 @@ class _FakeNet {
           ));
         case _Net.ok:
           h.resolve(Response(requestOptions: o, statusCode: 200, data: <String, dynamic>{
+            'trackName': 'Song',
+            'artistName': 'Artist',
+            'duration': 180.0,
+            'instrumental': false,
             'syncedLyrics': '[00:01.50] hello\n[01:02.03] world',
             'plainLyrics': 'hello\nworld',
           }));
@@ -92,24 +97,41 @@ void main() {
     final net = _FakeNet()..mode = _Net.notFound;
     final svc = LyricsService(dio: net.dio, cacheDir: dirFn);
     expect((await svc.fetchLyrics(_track)).isEmpty, isTrue);
-    expect(net.calls, 2); // /get + /search
+    expect(net.calls, 4); // LRCLIB /get, /search structured, /search?q=, Netease
     expect(cacheFile().existsSync(), isFalse);
 
     await svc.fetchLyrics(_track);
-    expect(net.calls, 2); // served from memory
+    expect(net.calls, 4); // served from memory
   });
 
   test('connection failure is not cached; next call hits the network', () async {
     final net = _FakeNet()..mode = _Net.offline;
     final svc = LyricsService(dio: net.dio, cacheDir: dirFn);
     expect((await svc.fetchLyrics(_track)).isEmpty, isTrue);
-    expect(net.calls, 2);
+    expect(net.calls, 4);
     expect(cacheFile().existsSync(), isFalse);
 
     net.mode = _Net.ok;
     final r = await svc.fetchLyrics(_track);
-    expect(net.calls, 3);
+    expect(net.calls, 5);
     expect(r.hasSynced, isTrue);
+  });
+
+  test('legacy unversioned cache file is treated as a miss and rewritten', () async {
+    const stale = LyricsResult(
+      synced: [LyricLine(timestamp: Duration(seconds: 1), text: 'wrong song')],
+      provider: 'LRCLIB',
+    );
+    cacheFile()
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(jsonEncode(stale.toJson()));
+
+    final net = _FakeNet();
+    final r = await LyricsService(dio: net.dio, cacheDir: dirFn).fetchLyrics(_track);
+    expect(net.calls, 1);
+    expect(r.synced.first.text, 'hello');
+    final rewritten = jsonDecode(cacheFile().readAsStringSync()) as Map<String, dynamic>;
+    expect(rewritten['v'], LyricsService.cacheVersion);
   });
 
   test('corrupt cache file is a miss, not an exception', () async {

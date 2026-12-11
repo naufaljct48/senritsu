@@ -57,6 +57,27 @@ String _foldPunctuation(String input) => input
     .replaceAll('—', '-')
     .trim();
 
+final List<RegExp> _artistSuffixPatterns = [
+  RegExp(r'\s*-\s*topic$', caseSensitive: false),
+  RegExp(r'\s*vevo$', caseSensitive: false),
+  RegExp(
+    r'\s*[\(\[]\s*official(?:\s+(?:music|channel|artist))?\s*[\)\]]$',
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'(?:\s*-\s*|\s+)official(?:\s+(?:music|channel|artist))?$',
+    caseSensitive: false,
+  ),
+];
+final RegExp _artistSplitRe = RegExp(
+  r',|、|&|\s+x\s+|\s+and\s+|(?:^|[\s(\[])(?:feat\.|ft\.|featuring(?:\s|$)|(?:feat|ft)(?:\s|$))\s*',
+  caseSensitive: false,
+);
+final RegExp _primaryArtistSplitRe = RegExp(
+  r',|、|\s+x\s+|(?:^|[\s(\[])(?:feat\.|ft\.|featuring(?:\s|$)|(?:feat|ft)(?:\s|$))\s*',
+  caseSensitive: false,
+);
+
 String _compactKey(String input) =>
     input.replaceAll(_nonWordRe, ' ').trim();
 
@@ -64,7 +85,51 @@ String _artistKey(String input) => _compactKey(
       _foldPunctuation(input).replaceAll('＆', '&').replaceAll('&', ' and '),
     );
 
-String _stripTitleDecorations(String segment, {String? artistKey}) {
+String _stripArtistNoise(String input) {
+  var s = input.replaceAll('–', '-').replaceAll('—', '-').trim();
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (final re in _artistSuffixPatterns) {
+      final next = s.replaceFirst(re, '').trim();
+      if (next != s && next.isNotEmpty) {
+        s = next;
+        changed = true;
+      }
+    }
+  }
+  return s;
+}
+
+/// Normalized individual artist keys with YouTube channel suffixes (`- Topic`,
+/// trailing `VEVO`, trailing `Official`) stripped and collaborations split.
+Set<String> normalizedArtistKeys(String raw) {
+  final folded = _stripArtistNoise(_foldPunctuation(raw).replaceAll('＆', '&'));
+  if (folded.isEmpty) return const {};
+  final keys = <String>{};
+  for (final part in folded.split(_artistSplitRe)) {
+    final key = _compactKey(_stripArtistNoise(part));
+    if (key.isNotEmpty) keys.add(key);
+  }
+  return keys;
+}
+
+/// Primary artist text for lookup queries: drops channel suffixes and trailing
+/// collaborator tags without splitting band names containing `&` or `and`.
+String primaryArtistForLookup(String raw) {
+  final cleaned = _stripArtistNoise(raw.replaceAll('＆', '&'));
+  if (cleaned.isEmpty) return '';
+  for (final part in cleaned.split(_primaryArtistSplitRe)) {
+    final candidate = _stripArtistNoise(part);
+    if (candidate.isNotEmpty) return candidate;
+  }
+  return cleaned;
+}
+
+String _stripTitleDecorations(
+  String segment, {
+  bool Function(String)? isArtistPrefix,
+}) {
   var s = segment.trim();
   // Remove bracketed version tags anywhere and any trailing parenthetical qualifiers.
   var changed = true;
@@ -81,27 +146,45 @@ String _stripTitleDecorations(String segment, {String? artistKey}) {
     }).trim();
   }
   s = s.replaceAll(_trailingFeatRe, '').trim();
-  if (artistKey != null && artistKey.isNotEmpty) {
+  if (isArtistPrefix != null) {
     final parts = s.split(_separatorRe);
-    if (parts.length >= 2 && _artistKey(parts.first) == artistKey) {
+    if (parts.length >= 2 && isArtistPrefix(parts.first)) {
       s = parts.sublist(1).join(' - ').trim();
     }
   }
   return s;
 }
 
-/// Normalized comparison keys for [track]'s core song title so covers, live
-/// takes, remasters, and bilingual `JP - Romaji` duplicates share a key.
-Set<String> trackTitleKeys(Track track) {
-  final folded = _foldPunctuation(track.title);
-  final artistKey = _artistKey(track.artist);
-  final parts = folded.split(_separatorRe);
+bool _isBilingualPair(String left, String right) {
+  final leftNonLatin = _hasNonLatinLetterRe.hasMatch(left);
+  final rightNonLatin = _hasNonLatinLetterRe.hasMatch(right);
+  final leftLatin = _hasLatinRe.hasMatch(left);
+  final rightLatin = _hasLatinRe.hasMatch(right);
+  return left.isNotEmpty &&
+      right.isNotEmpty &&
+      ((leftNonLatin && !leftLatin && rightLatin) ||
+          (rightNonLatin && !rightLatin && leftLatin));
+}
 
+List<String> _extractTitleParts(String title, {String artist = ''}) {
+  final folded = _foldPunctuation(title);
+  final fullArtist = _artistKey(
+    _stripArtistNoise(_foldPunctuation(artist).replaceAll('＆', '&')),
+  );
+  final artistParts = normalizedArtistKeys(artist);
+  bool isArtistPrefix(String segment) {
+    if (fullArtist.isEmpty && artistParts.isEmpty) return false;
+    final cleaned = _artistKey(_stripArtistNoise(segment.replaceAll('＆', '&')));
+    if (cleaned.isEmpty) return false;
+    return cleaned == fullArtist || artistParts.contains(cleaned);
+  }
+
+  final parts = folded.split(_separatorRe);
   final keptParts = <String>[];
   for (var i = 0; i < parts.length; i++) {
     final raw = parts[i].trim();
     if (raw.isEmpty) continue;
-    if (i == 0 && parts.length >= 2 && artistKey.isNotEmpty && _artistKey(raw) == artistKey) {
+    if (i == 0 && parts.length >= 2 && isArtistPrefix(raw)) {
       continue;
     }
     if (keptParts.isNotEmpty &&
@@ -120,13 +203,35 @@ Set<String> trackTitleKeys(Track track) {
     final cleaned = _stripTitleDecorations(raw);
     if (cleaned.isNotEmpty) keptParts.add(cleaned);
   }
-
-  final keys = <String>{};
   if (keptParts.isEmpty) {
-    final fallback = _compactKey(_stripTitleDecorations(folded, artistKey: artistKey));
-    if (fallback.isNotEmpty) keys.add(fallback);
-    return keys;
+    final fallback = _stripTitleDecorations(folded, isArtistPrefix: isArtistPrefix);
+    if (fallback.isNotEmpty) keptParts.add(fallback);
   }
+  return keptParts;
+}
+
+/// Core song title cleaned for external lyrics lookups (drops `Artist - ` prefix,
+/// featured artists, bracketed version tags, and prefers the native half of a
+/// bilingual `<native> - <romanized>` title).
+String cleanTitleForLookup(String title, {String artist = ''}) {
+  final keptParts = _extractTitleParts(title, artist: artist);
+  if (keptParts.isEmpty) return title.trim();
+  if (keptParts.length == 2) {
+    final left = _compactKey(keptParts[0]);
+    final right = _compactKey(keptParts[1]);
+    if (_isBilingualPair(left, right)) {
+      return _hasNonLatinLetterRe.hasMatch(left) ? keptParts[0] : keptParts[1];
+    }
+  }
+  return keptParts.join(' - ');
+}
+
+/// Normalized comparison keys for [title]'s core song title so covers, live
+/// takes, remasters, and bilingual `JP - Romaji` duplicates share a key.
+Set<String> normalizedTitleKeys(String title, {String artist = ''}) {
+  final keptParts = _extractTitleParts(title, artist: artist);
+  final keys = <String>{};
+  if (keptParts.isEmpty) return keys;
 
   final joined = _compactKey(keptParts.join(' '));
   if (joined.isNotEmpty) keys.add(joined);
@@ -137,20 +242,17 @@ Set<String> trackTitleKeys(Track track) {
   if (keptParts.length == 2) {
     final left = _compactKey(keptParts[0]);
     final right = _compactKey(keptParts[1]);
-    final leftNonLatin = _hasNonLatinLetterRe.hasMatch(left);
-    final rightNonLatin = _hasNonLatinLetterRe.hasMatch(right);
-    final leftLatin = _hasLatinRe.hasMatch(left);
-    final rightLatin = _hasLatinRe.hasMatch(right);
-    if (left.isNotEmpty &&
-        right.isNotEmpty &&
-        ((leftNonLatin && !leftLatin && rightLatin) ||
-            (rightNonLatin && !rightLatin && leftLatin))) {
+    if (_isBilingualPair(left, right)) {
       keys.add(left);
       keys.add(right);
     }
   }
   return keys;
 }
+
+/// Normalized comparison keys for [track]'s core song title.
+Set<String> trackTitleKeys(Track track) =>
+    normalizedTitleKeys(track.title, artist: track.artist);
 
 /// True when [title] advertises a cover, karaoke, instrumental, nightcore, or
 /// speed/reverb remix (ignoring ordinary titles such as "Cover Me").
