@@ -1,10 +1,12 @@
-"""Compose docs/screenshots/preview.png from the five app screenshots (Pillow only)."""
+"""Compose docs/screenshots/preview.png from the app screenshots (Pillow only)."""
 import os
 from PIL import Image, ImageDraw
 
 DIR = "docs/screenshots"
-NAMES = ["player", "lyrics", "immersive", "search", "artist"]
-W, H, RADIUS, GAP, MARGIN = 360, 716, 34, 28, 14
+NAMES = ["player", "lyrics", "immersive", "search"]
+W, RADIUS, GAP, MARGIN = 360, 34, 28, 14
+_w, _h = Image.open(f"{DIR}/{NAMES[0]}.png").size
+H = round(W * _h / _w)
 SS = 4  # supersample factor for antialiased shapes
 OUTLINE = (128, 128, 128, 90)
 
@@ -21,7 +23,7 @@ def rounded(img):
     return img
 
 
-canvas = Image.new("RGBA", (MARGIN * 2 + W * 5 + GAP * 4, MARGIN * 2 + H), (0, 0, 0, 0))
+canvas = Image.new("RGBA", (MARGIN * 2 + W * len(NAMES) + GAP * (len(NAMES) - 1), MARGIN * 2 + H), (0, 0, 0, 0))
 for i, name in enumerate(NAMES):
     canvas.alpha_composite(rounded(Image.open(f"{DIR}/{name}.png")), (MARGIN + i * (W + GAP), MARGIN))
 
