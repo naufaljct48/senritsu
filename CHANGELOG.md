@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/naufaljct48/senritsu/compare/v0.1.0...v0.1.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* upgrade to Flutter 3.50.3 and update dependencies ([4bd4155](https://github.com/naufaljct48/senritsu/commit/4bd41551ef8b19c61bf2aaf686ce3ac91902da59))
+
 ## 0.1.0 (2026-12-11)
 
 
