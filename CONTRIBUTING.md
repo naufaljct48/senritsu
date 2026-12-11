@@ -22,7 +22,7 @@ Will be declined:
 
 ## Setup
 
-You need the Flutter stable channel (Dart 3.11 or newer).
+You need Flutter 3.41.5 (stable), the version CI uses. Newer Flutter releases deprecate APIs this code still uses and need a newer Gradle.
 
 ```sh
 flutter pub get
