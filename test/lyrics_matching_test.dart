@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:senritsu/data/models/lyric_line.dart';
 import 'package:senritsu/data/models/track.dart';
+import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/radio_queue.dart';
 
@@ -12,6 +15,7 @@ Track _track({
   required String title,
   required String artist,
   String? album,
+  String? videoId,
   Duration duration = const Duration(seconds: 200),
 }) =>
     Track(
@@ -19,6 +23,7 @@ Track _track({
       title: title,
       artist: artist,
       album: album,
+      videoId: videoId,
       duration: duration,
       source: TrackSource.youtubeMusic,
     );
@@ -434,6 +439,359 @@ void main() {
       ));
       expect(result.provider, 'Netease');
       expect(result.synced.map((l) => l.text), ['沈むように溶けてゆくように']);
+    });
+
+    test('keeps searching after plain LRCLIB /get and picks synced structured /search hit',
+        () async {
+      final paths = <String>[];
+      var ytmCalls = 0;
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          paths.add(o.path);
+          if (o.path.endsWith('/get')) {
+            h.resolve(Response(requestOptions: o, statusCode: 200, data: <String, dynamic>{
+              'trackName': '夜に駆ける',
+              'artistName': 'YOASOBI',
+              'duration': 259.0,
+              'instrumental': false,
+              'plainLyrics': 'plain from get',
+              'syncedLyrics': null,
+            }));
+            return;
+          }
+          h.resolve(Response(requestOptions: o, statusCode: 200, data: [
+            {
+              'trackName': '夜に駆ける',
+              'artistName': 'YOASOBI',
+              'duration': 259.0,
+              'instrumental': false,
+              'plainLyrics': 'plain from search',
+              'syncedLyrics': '[00:01.43] 沈むように溶けてゆくように',
+            },
+          ]));
+        }));
+
+      final svc = LyricsService(
+        dio: dio,
+        cacheDir: dirFn,
+        ytMusicLyrics: (_) async {
+          ytmCalls++;
+          return const YtmLyrics(plain: 'ytm plain');
+        },
+      );
+      final result = await svc.fetchLyrics(_track(
+        title: '夜に駆ける',
+        artist: 'YOASOBI',
+        videoId: 'by4SYYWlhEs',
+        duration: const Duration(seconds: 261),
+      ));
+
+      expect(paths, hasLength(2));
+      expect(ytmCalls, 0);
+      expect(result.provider, 'LRCLIB');
+      expect(result.hasSynced, isTrue);
+      expect(result.synced.single.text, '沈むように溶けてゆくように');
+    });
+
+    test('YouTube Music synced beats plain LRCLIB; plain LRCLIB beats plain YouTube Music',
+        () async {
+      Dio plainLrclibDio() => Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          if (o.path.endsWith('/get')) {
+            h.resolve(Response(requestOptions: o, statusCode: 200, data: <String, dynamic>{
+              'trackName': 'End Of Beginning',
+              'artistName': 'Djo',
+              'duration': 162.0, // 3 s diff
+              'instrumental': false,
+              'plainLyrics': 'farther plain from get',
+              'syncedLyrics': null,
+            }));
+            return;
+          }
+          if (o.path.endsWith('/search') && o.queryParameters.containsKey('track_name')) {
+            h.resolve(Response(requestOptions: o, statusCode: 200, data: [
+              {
+                'trackName': 'End Of Beginning',
+                'artistName': 'Djo',
+                'duration': 160.0, // 1 s diff — better plain fallback
+                'instrumental': false,
+                'plainLyrics': 'closer plain from search',
+                'syncedLyrics': null,
+              },
+            ]));
+            return;
+          }
+          h.reject(DioException.badResponse(
+            statusCode: 404,
+            requestOptions: o,
+            response: Response(requestOptions: o, statusCode: 404),
+          ));
+        }));
+
+      final track = _track(
+        id: 'yt:xy3AcmW0lrQ',
+        title: 'End Of Beginning',
+        artist: 'Djo',
+        videoId: 'xy3AcmW0lrQ',
+        duration: const Duration(seconds: 159),
+      );
+
+      final syncedSvc = LyricsService(
+        dio: plainLrclibDio(),
+        cacheDir: () async => Directory('${tmp.path}${Platform.pathSeparator}c_synced'),
+        ytMusicLyrics: (vid) async {
+          expect(vid, 'xy3AcmW0lrQ');
+          return const YtmLyrics(
+            synced: [LyricLine(timestamp: Duration(milliseconds: 4034), text: 'Just one more tear to cry')],
+            source: 'Source: LyricFind',
+          );
+        },
+      );
+      final syncedResult = await syncedSvc.fetchLyrics(track);
+      expect(syncedResult.provider, 'YouTube Music');
+      expect(syncedResult.hasSynced, isTrue);
+      expect(syncedResult.synced.single.text, 'Just one more tear to cry');
+
+      var ytmPlainCalls = 0;
+      final plainSvc = LyricsService(
+        dio: plainLrclibDio(),
+        cacheDir: () async => Directory('${tmp.path}${Platform.pathSeparator}c_plain'),
+        ytMusicLyrics: (_) async {
+          ytmPlainCalls++;
+          return const YtmLyrics(plain: 'ytm plain', source: 'Source: LyricFind');
+        },
+      );
+      final plainResult = await plainSvc.fetchLyrics(track);
+      expect(ytmPlainCalls, 1);
+      expect(plainResult.provider, 'LRCLIB');
+      expect(plainResult.hasSynced, isFalse);
+      expect(plainResult.plain, 'closer plain from search');
+    });
+
+    test('returns YouTube Music plain lyrics when LRCLIB and Netease return nothing', () async {
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          h.reject(DioException.badResponse(
+            statusCode: 404,
+            requestOptions: o,
+            response: Response(requestOptions: o, statusCode: 404),
+          ));
+        }));
+
+      final svc = LyricsService(
+        dio: dio,
+        cacheDir: dirFn,
+        ytMusicLyrics: (_) async => const YtmLyrics(
+          plain: 'Just one more tear to cry',
+          source: 'Source: LyricFind',
+        ),
+      );
+      final result = await svc.fetchLyrics(_track(
+        title: 'End Of Beginning',
+        artist: 'Djo',
+        videoId: 'xy3AcmW0lrQ',
+        duration: const Duration(seconds: 159),
+      ));
+      expect(result.provider, 'YouTube Music');
+      expect(result.hasSynced, isFalse);
+      expect(result.plain, 'Just one more tear to cry');
+    });
+
+    test('does not cache miss when YouTube Music fetcher throws or times out', () async {
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: (o, h) {
+          h.reject(DioException.badResponse(
+            statusCode: 404,
+            requestOptions: o,
+            response: Response(requestOptions: o, statusCode: 404),
+          ));
+        }));
+
+      var ytmCalls = 0;
+      var shouldTimeout = true;
+      final svc = LyricsService(
+        dio: dio,
+        cacheDir: dirFn,
+        ytMusicLyrics: (_) async {
+          ytmCalls++;
+          if (shouldTimeout) throw TimeoutException('ytm timeout');
+          return const YtmLyrics(plain: 'recovered lyrics', source: 'Source: LyricFind');
+        },
+      );
+      final track = _track(
+        title: 'End Of Beginning',
+        artist: 'Djo',
+        videoId: 'xy3AcmW0lrQ',
+        duration: const Duration(seconds: 159),
+      );
+
+      final first = await svc.fetchLyrics(track);
+      expect(first.isEmpty, isTrue);
+      expect(ytmCalls, 1);
+
+      shouldTimeout = false;
+      final second = await svc.fetchLyrics(track);
+      expect(ytmCalls, 2);
+      expect(second.provider, 'YouTube Music');
+      expect(second.plain, 'recovered lyrics');
+    });
+  });
+
+  group('InnerTubeService lyrics parsing', () {
+    test('extracts MPLYt browseId from WEB_REMIX /next and skips unselectable tab', () {
+      const nextFixture = <String, dynamic>{
+        'contents': {
+          'singleColumnMusicWatchNextResultsRenderer': {
+            'tabbedRenderer': {
+              'watchNextTabbedResultsRenderer': {
+                'tabs': [
+                  {'tabRenderer': {'title': 'Up next'}},
+                  {
+                    'tabRenderer': {
+                      'title': 'Lyrics',
+                      'endpoint': {
+                        'browseEndpoint': {
+                          'browseId': 'MPLYt_48KwoO3uOw3',
+                          'browseEndpointContextSupportedConfigs': {
+                            'browseEndpointContextMusicConfig': {
+                              'pageType': 'MUSIC_PAGE_TYPE_TRACK_LYRICS',
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                  {'tabRenderer': {'title': 'Comments', 'unselectable': true}},
+                  {
+                    'tabRenderer': {
+                      'title': 'Related',
+                      'endpoint': {
+                        'browseEndpoint': {'browseId': 'MPTRt_48KwoO3uOw3'},
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+      expect(InnerTubeService.parseLyricsBrowseId(nextFixture), 'MPLYt_48KwoO3uOw3');
+
+      const unselectableFixture = <String, dynamic>{
+        'contents': {
+          'singleColumnMusicWatchNextResultsRenderer': {
+            'tabbedRenderer': {
+              'watchNextTabbedResultsRenderer': {
+                'tabs': [
+                  {
+                    'tabRenderer': {
+                      'title': 'Lyrics',
+                      'unselectable': true,
+                      'endpoint': {
+                        'browseEndpoint': {'browseId': 'MPLYt_I6tKdeiQbhp-2'},
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+      expect(InnerTubeService.parseLyricsBrowseId(unselectableFixture), isNull);
+    });
+
+    test('parses ANDROID_MUSIC timedLyricsModel browse response and rejects note-only/message payloads',
+        () {
+      const timedFixture = <String, dynamic>{
+        'contents': {
+          'elementRenderer': {
+            'newElement': {
+              'type': {
+                'componentType': {
+                  'model': {
+                    'timedLyricsModel': {
+                      'lyricsData': {
+                        'sourceMessage': 'Source: Musixmatch',
+                        'timedLyricsData': [
+                          {
+                            'lyricLine': '二人だけの空が広がる夜に',
+                            'cueRange': {'startTimeMilliseconds': '9040', 'endTimeMilliseconds': '16720'},
+                          },
+                          {
+                            'lyricLine': '沈むように溶けてゆくように',
+                            'cueRange': {'startTimeMilliseconds': '1530', 'endTimeMilliseconds': '6500'},
+                          },
+                          {
+                            'lyricLine': '♪',
+                            'cueRange': {'startTimeMilliseconds': '16720', 'endTimeMilliseconds': '31460'},
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      final parsed = InnerTubeService.parseLyricsBrowseResponse(timedFixture);
+      expect(parsed, isNotNull);
+      expect(parsed!.hasSynced, isTrue);
+      expect(parsed.source, 'Source: Musixmatch');
+      expect(parsed.synced.map((l) => l.timestamp.inMilliseconds), [1530, 9040, 16720]);
+      expect(parsed.synced.map((l) => l.text), [
+        '沈むように溶けてゆくように',
+        '二人だけの空が広がる夜に',
+        '♪',
+      ]);
+
+      const messageFixture = <String, dynamic>{
+        'contents': {
+          'elementRenderer': {
+            'newElement': {
+              'type': {
+                'componentType': {
+                  'model': {'musicMessageModel': <String, dynamic>{}},
+                },
+              },
+            },
+          },
+        },
+      };
+      expect(InnerTubeService.parseLyricsBrowseResponse(messageFixture), isNull);
+    });
+
+    test('parses WEB_REMIX musicDescriptionShelfRenderer plain browse response', () {
+      const webFixture = <String, dynamic>{
+        'contents': {
+          'sectionListRenderer': {
+            'contents': [
+              {
+                'musicDescriptionShelfRenderer': {
+                  'description': {
+                    'runs': [
+                      {'text': 'Just one more tear to cry\nOne teardrop from my eye'},
+                    ],
+                  },
+                  'footer': {
+                    'runs': [
+                      {'text': 'Source: LyricFind'},
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+      final parsed = InnerTubeService.parseLyricsBrowseResponse(webFixture);
+      expect(parsed, isNotNull);
+      expect(parsed!.hasSynced, isFalse);
+      expect(parsed.plain, 'Just one more tear to cry\nOne teardrop from my eye');
+      expect(parsed.source, 'Source: LyricFind');
     });
   });
 }

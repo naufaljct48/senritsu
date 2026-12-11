@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
+import '../models/lyric_line.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
 import 'network_type.dart';
@@ -21,6 +22,21 @@ class HomeShelf {
     this.subtitle,
     required this.tracks,
   });
+}
+
+class YtmLyrics {
+  final List<LyricLine> synced;
+  final String? plain;
+  final String? source;
+
+  const YtmLyrics({
+    this.synced = const [],
+    this.plain,
+    this.source,
+  });
+
+  bool get hasSynced => synced.any((l) => l.text.isNotEmpty && l.text != '♪');
+  bool get isEmpty => !hasSynced && (plain == null || plain!.trim().isEmpty);
 }
 
 class ResolvedAudioStream {
@@ -1277,6 +1293,218 @@ class InnerTubeService {
     final text = columns[index]['musicResponsiveListItemFlexColumnRenderer']
         ?['text'];
     return _extractRunsText(text);
+  }
+
+  static const String _androidMusicClientVersion = '7.29.52';
+  static const String _androidMusicUserAgent =
+      'com.google.android.apps.youtube.music/$_androidMusicClientVersion '
+      '(Linux; U; Android 14; en_US; Pixel 8 Build/UQ1A.240205.004) gzip';
+
+  Map<String, dynamic> _webRemixClientContext() => {
+        'client': {
+          'clientName': 'WEB_REMIX',
+          'clientVersion': '1.20250501.01.00',
+          'hl': 'en',
+          'gl': 'ID',
+          'visitorData': ?_visitorData,
+        },
+      };
+
+  /// Extracts the YouTube Music lyrics tab `browseId` (`MPLYt...`) from a
+  /// `WEB_REMIX` `/next` payload, returning `null` when absent or unselectable.
+  static String? parseLyricsBrowseId(Map<String, dynamic>? data) {
+    final contents = data?['contents'];
+    if (contents is! Map) return null;
+    final watchNext = contents['singleColumnMusicWatchNextResultsRenderer'];
+    if (watchNext is! Map) return null;
+    final tabbed = watchNext['tabbedRenderer'];
+    if (tabbed is! Map) return null;
+    final results = tabbed['watchNextTabbedResultsRenderer'];
+    if (results is! Map) return null;
+    final tabs = results['tabs'];
+    if (tabs is! List) return null;
+    for (final entry in tabs) {
+      if (entry is! Map) continue;
+      final tab = entry['tabRenderer'];
+      if (tab is! Map || tab['unselectable'] == true) continue;
+      final endpoint = tab['endpoint'];
+      if (endpoint is! Map) continue;
+      final browseEndpoint = endpoint['browseEndpoint'];
+      if (browseEndpoint is! Map) continue;
+      final browseId = browseEndpoint['browseId'];
+      if (browseId is String && browseId.startsWith('MPLYt')) {
+        return browseId;
+      }
+    }
+    return null;
+  }
+
+  /// Parses lyrics from either an `ANDROID_MUSIC` `/browse` payload
+  /// (`timedLyricsModel.lyricsData`) or a `WEB_REMIX` `/browse` payload
+  /// (`sectionListRenderer` -> `musicDescriptionShelfRenderer`).
+  static YtmLyrics? parseLyricsBrowseResponse(Map<String, dynamic>? data) {
+    final contents = data?['contents'];
+    if (contents is! Map) return null;
+
+    // 1. ANDROID_MUSIC timed lyrics model (startTimeMilliseconds is a JSON string).
+    final element = contents['elementRenderer'];
+    if (element is Map) {
+      final newElement = element['newElement'];
+      final type = newElement is Map ? newElement['type'] : null;
+      final componentType = type is Map ? type['componentType'] : null;
+      final model = componentType is Map ? componentType['model'] : null;
+      final timedModel = model is Map ? model['timedLyricsModel'] : null;
+      final lyricsData = timedModel is Map ? timedModel['lyricsData'] : null;
+      if (lyricsData is Map) {
+        final rawItems = lyricsData['timedLyricsData'];
+        if (rawItems is List) {
+          final lines = <LyricLine>[];
+          for (final item in rawItems) {
+            if (item is! Map) continue;
+            final rawText = item['lyricLine'];
+            if (rawText is! String) continue;
+            final text = rawText.trim();
+            if (text.isEmpty) continue;
+            final cueRange = item['cueRange'];
+            if (cueRange is! Map) continue;
+            final rawStart = cueRange['startTimeMilliseconds'];
+            final int? startMs;
+            if (rawStart is int) {
+              startMs = rawStart;
+            } else if (rawStart is num) {
+              startMs = rawStart.round();
+            } else if (rawStart is String) {
+              startMs = int.tryParse(rawStart);
+            } else {
+              startMs = null;
+            }
+            if (startMs == null || startMs < 0) continue;
+            lines.add(
+              LyricLine(
+                timestamp: Duration(milliseconds: startMs),
+                text: text,
+              ),
+            );
+          }
+          lines.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+          final rawSource = lyricsData['sourceMessage'];
+          final source = rawSource is String && rawSource.trim().isNotEmpty
+              ? rawSource.trim()
+              : null;
+          final parsed = YtmLyrics(synced: lines, source: source);
+          if (parsed.hasSynced) return parsed;
+        }
+      }
+    }
+
+    // 2. WEB_REMIX plain description shelf fallback.
+    final sectionList = contents['sectionListRenderer'];
+    final sections = sectionList is Map ? sectionList['contents'] : null;
+    if (sections is List) {
+      for (final section in sections) {
+        if (section is! Map) continue;
+        final shelf = section['musicDescriptionShelfRenderer'];
+        if (shelf is! Map<String, dynamic>) continue;
+        final text = _extractRunsText(shelf['description'])?.trim();
+        if (text == null || text.isEmpty) continue;
+        final rawFooter = _extractRunsText(shelf['footer'])?.trim();
+        final source =
+            rawFooter != null && rawFooter.isNotEmpty ? rawFooter : null;
+        return YtmLyrics(plain: text, source: source);
+      }
+    }
+    return null;
+  }
+
+  /// Fetches YouTube Music lyrics for [videoId] via `WEB_REMIX` `/next`, then
+  /// `ANDROID_MUSIC` `/browse` for synced lines, falling back to `WEB_REMIX`
+  /// `/browse` for plain text.
+  ///
+  /// Rethrows a [DioException] with no HTTP response so callers do not cache
+  /// transient network failures as "no lyrics".
+  Future<YtmLyrics?> fetchLyrics(String videoId) async {
+    if (videoId.isEmpty) return null;
+
+    final Map<String, dynamic>? nextData;
+    try {
+      final nextRes = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/next',
+        options: Options(headers: _ytMusicHeaders()),
+        data: {
+          'context': _webRemixClientContext(),
+          'videoId': videoId,
+          'isAudioOnly': true,
+        },
+      );
+      nextData = nextRes.data;
+      final vd = nextData?['responseContext']?['visitorData'] as String?;
+      if (vd != null && vd.isNotEmpty) _visitorData = vd;
+    } on DioException catch (e) {
+      if (e.response == null) rethrow;
+      return null;
+    } catch (_) {
+      return null;
+    }
+
+    final browseId = parseLyricsBrowseId(nextData);
+    if (browseId == null) return null;
+
+    DioException? noResponseError;
+
+    // 1. Synced lyrics via ANDROID_MUSIC (keep WEB_REMIX visitorData separate).
+    try {
+      // Lyrics are public and verified to work signed out; web session
+      // cookies/SAPISIDHASH are never sent with an ANDROID_MUSIC client.
+      final amHeaders = <String, String>{
+        ..._ytMusicHeaders(),
+        'User-Agent': _androidMusicUserAgent,
+        'X-YouTube-Client-Name': '21',
+        'X-YouTube-Client-Version': _androidMusicClientVersion,
+      }
+        ..remove('Cookie')
+        ..remove('Authorization')
+        ..remove('X-Goog-AuthUser');
+      final amRes = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/browse',
+        options: Options(headers: amHeaders),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'ANDROID_MUSIC',
+              'clientVersion': _androidMusicClientVersion,
+              'androidSdkVersion': 34,
+              'hl': 'en',
+              'gl': 'ID',
+              'visitorData': ?_visitorData,
+            },
+          },
+          'browseId': browseId,
+        },
+      );
+      final parsed = parseLyricsBrowseResponse(amRes.data);
+      if (parsed != null && !parsed.isEmpty) return parsed;
+    } on DioException catch (e) {
+      if (e.response == null) noResponseError = e;
+    } catch (_) {}
+
+    // 2. Plain lyrics fallback via WEB_REMIX.
+    try {
+      final webRes = await _dio.post<Map<String, dynamic>>(
+        '${AppConstants.ytMusicBaseUrl}/browse',
+        options: Options(headers: _ytMusicHeaders()),
+        data: {
+          'context': _webRemixClientContext(),
+          'browseId': browseId,
+        },
+      );
+      final parsed = parseLyricsBrowseResponse(webRes.data);
+      if (parsed != null && !parsed.isEmpty) return parsed;
+    } on DioException catch (e) {
+      if (e.response == null) noResponseError ??= e;
+    } catch (_) {}
+
+    if (noResponseError != null) throw noResponseError;
+    return null;
   }
 
   static String? _extractRunsText(dynamic obj) {

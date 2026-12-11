@@ -9,7 +9,10 @@ import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
 import '../models/lyric_line.dart';
 import '../models/track.dart';
+import 'innertube_service.dart' show YtmLyrics;
 import 'radio_queue.dart';
+
+export 'innertube_service.dart' show YtmLyrics;
 
 /// A candidate lyrics entry returned by a provider prior to match scoring.
 class LyricsCandidate {
@@ -63,23 +66,26 @@ class _ScoredCandidate {
 
 class _MatchHit {
   final LyricsResult result;
-  final _ScoredCandidate scored;
+  final _ScoredCandidate? scored;
   final String query;
   final int candidateCount;
+  final String? ytmSource;
 
   const _MatchHit({
     required this.result,
-    required this.scored,
+    this.scored,
     required this.query,
-    required this.candidateCount,
+    this.candidateCount = 0,
+    this.ytmSource,
   });
 }
 
-/// Fetches verified time-synced LRC lyrics from LRCLIB with Netease fallback.
+/// Fetches verified time-synced LRC lyrics from LRCLIB with Netease and
+/// optional YouTube Music fallbacks.
 ///
 /// Lookup order: memory -> disk (versioned JSON per track) -> network
-/// (LRCLIB `/get` without album -> `/search` structured -> `/search?q=` ->
-/// Netease `/search/get` + `/song/lyric`).
+/// (LRCLIB synced -> Netease synced -> YouTube Music synced -> best accepted
+/// plain from LRCLIB/Netease -> YouTube Music plain).
 // ponytail: no size cap or eviction on the disk cache, files are a few KB each;
 // add LRU by file mtime if the lyrics_cache_v2 folder ever matters.
 class LyricsService {
@@ -120,13 +126,19 @@ class LyricsService {
   final Dio _dio;
   final Future<Directory> Function() _cacheDir;
   final bool _usingDefaultCacheDir;
+  final Future<YtmLyrics?> Function(String videoId)? _ytMusicLyrics;
   final Map<String, LyricsResult> _cache = {};
   bool _legacyCleaned = false;
 
   /// [cacheDir] returns the folder holding the per-track JSON files; defaults
   /// to `<application support>/lyrics_cache_v2` (not purged by iOS).
-  LyricsService({Dio? dio, Future<Directory> Function()? cacheDir})
-      : _cacheDir = cacheDir ?? _defaultCacheDir,
+  /// [ytMusicLyrics], when provided, is consulted only when LRCLIB and Netease
+  /// yield no accepted synced candidate and the track carries a `videoId`.
+  LyricsService({
+    Dio? dio,
+    Future<Directory> Function()? cacheDir,
+    this._ytMusicLyrics,
+  })  : _cacheDir = cacheDir ?? _defaultCacheDir,
         _usingDefaultCacheDir = cacheDir == null,
         _dio = dio ??
             Dio(
@@ -345,41 +357,10 @@ class LyricsService {
     const empty = LyricsResult(synced: [], provider: 'none');
     final cleanTitle = cleanTitleForLookup(track.title, artist: track.artist);
     final primaryArtist = primaryArtistForLookup(track.artist);
-    if (cleanTitle.isEmpty) {
-      _cache[track.id] = empty;
-      logEvent(
-        'lyrics',
-        'fetch id=${track.id} source=network found=false answered=true rejected=0',
-      );
-      return empty;
-    }
 
-    final freeQuery =
-        primaryArtist.isEmpty ? cleanTitle : '$cleanTitle $primaryArtist';
-    final lrclibQueries = <(String, String, Map<String, dynamic>, bool)>[
-      (
-        'get',
-        '/get',
-        {
-          'track_name': cleanTitle,
-          if (primaryArtist.isNotEmpty) 'artist_name': primaryArtist,
-          if (track.duration.inSeconds > 0) 'duration': track.duration.inSeconds,
-        },
-        true,
-      ),
-      (
-        'search',
-        '/search',
-        {
-          'track_name': cleanTitle,
-          if (primaryArtist.isNotEmpty) 'artist_name': primaryArtist,
-        },
-        false,
-      ),
-      ('q', '/search', {'q': freeQuery}, false),
-    ];
-
-    _MatchHit? hit;
+    _MatchHit? syncedHit;
+    _MatchHit? plainFallback;
+    _MatchHit? ytmPlainFallback;
     var answered = true;
     var totalRejected = 0;
     _ScoredCandidate? bestRejected;
@@ -394,48 +375,156 @@ class LyricsService {
       }
     }
 
-    for (final (queryName, path, params, singleObject) in lrclibQueries) {
-      final res = await _fetchLrclib(path, params, singleObject: singleObject);
-      answered = answered && res.answered;
-      if (res.candidates.isEmpty) continue;
-      final evaluated = _evaluate(track, res.candidates);
-      recordRejected(evaluated.rejected);
-      if (evaluated.accepted.isNotEmpty) {
-        final picked = evaluated.accepted.first;
-        final built = _resultFromLrclib(picked.candidate);
-        if (!built.isEmpty) {
-          hit = _MatchHit(
-            result: built,
-            scored: picked,
-            query: queryName,
-            candidateCount: res.candidates.length,
-          );
-          break;
+    void recordPlainFallback(_MatchHit candidate) {
+      final current = plainFallback;
+      final candScored = candidate.scored;
+      final currScored = current?.scored;
+      if (current == null ||
+          (candScored != null &&
+              currScored != null &&
+              _compareAccepted(candScored, currScored) < 0)) {
+        plainFallback = candidate;
+      }
+    }
+
+    if (cleanTitle.isNotEmpty) {
+      final freeQuery =
+          primaryArtist.isEmpty ? cleanTitle : '$cleanTitle $primaryArtist';
+      final lrclibQueries = <(String, String, Map<String, dynamic>, bool)>[
+        (
+          'get',
+          '/get',
+          {
+            'track_name': cleanTitle,
+            if (primaryArtist.isNotEmpty) 'artist_name': primaryArtist,
+            if (track.duration.inSeconds > 0) 'duration': track.duration.inSeconds,
+          },
+          true,
+        ),
+        (
+          'search',
+          '/search',
+          {
+            'track_name': cleanTitle,
+            if (primaryArtist.isNotEmpty) 'artist_name': primaryArtist,
+          },
+          false,
+        ),
+        ('q', '/search', {'q': freeQuery}, false),
+      ];
+
+      for (final (queryName, path, params, singleObject) in lrclibQueries) {
+        final res = await _fetchLrclib(path, params, singleObject: singleObject);
+        answered = answered && res.answered;
+        if (res.candidates.isEmpty) continue;
+        final evaluated = _evaluate(track, res.candidates);
+        recordRejected(evaluated.rejected);
+        if (evaluated.accepted.isNotEmpty) {
+          final picked = evaluated.accepted.first;
+          final built = _resultFromLrclib(picked.candidate);
+          if (!built.isEmpty) {
+            final matchHit = _MatchHit(
+              result: built,
+              scored: picked,
+              query: queryName,
+              candidateCount: res.candidates.length,
+            );
+            if (built.hasSynced) {
+              syncedHit = matchHit;
+              break;
+            }
+            recordPlainFallback(matchHit);
+          }
+        }
+      }
+
+      if (syncedHit == null) {
+        final netease = await _tryNetease(track, freeQuery);
+        answered = answered && netease.answered;
+        recordRejected(netease.rejected);
+        final neteaseHit = netease.hit;
+        if (neteaseHit != null) {
+          if (neteaseHit.result.hasSynced) {
+            syncedHit = neteaseHit;
+          } else {
+            recordPlainFallback(neteaseHit);
+          }
         }
       }
     }
 
-    if (hit == null) {
-      final netease = await _tryNetease(track, freeQuery);
-      answered = answered && netease.answered;
-      recordRejected(netease.rejected);
-      hit = netease.hit;
+    final ytmFetcher = _ytMusicLyrics;
+    final videoId = track.videoId;
+    if (syncedHit == null &&
+        ytmFetcher != null &&
+        videoId != null &&
+        videoId.isNotEmpty) {
+      try {
+        final ytm = await ytmFetcher(videoId);
+        if (ytm != null && !ytm.isEmpty) {
+          if (ytm.hasSynced) {
+            syncedHit = _MatchHit(
+              result: LyricsResult(
+                synced: ytm.synced,
+                plain: ytm.plain,
+                provider: 'YouTube Music',
+              ),
+              query: 'ytmusic',
+              ytmSource: ytm.source,
+            );
+          } else {
+            ytmPlainFallback = _MatchHit(
+              result: LyricsResult(
+                synced: const [],
+                plain: ytm.plain?.trim(),
+                provider: 'YouTube Music',
+              ),
+              query: 'ytmusic',
+              ytmSource: ytm.source,
+            );
+          }
+        }
+      } on DioException catch (e) {
+        if (e.response == null) answered = false;
+      } catch (_) {
+        answered = false;
+      }
     }
 
-    if (hit != null) {
-      final result = hit.result;
-      final scored = hit.scored;
+    final bestPlain = plainFallback;
+    final chosen = syncedHit ?? bestPlain ?? ytmPlainFallback;
+    if (chosen != null) {
+      final result = chosen.result;
+      final scored = chosen.scored;
+      final isPlainFallback = syncedHit == null;
+      final upgradedPart =
+          !isPlainFallback && bestPlain != null ? ' upgradedFromPlain=true' : '';
       _cache[track.id] = result;
       await _writeDisk(track.id, result);
-      logEvent(
-        'lyrics',
-        'fetch id=${track.id} source=network found=true '
-            'provider=${result.provider} query=${hit.query} '
-            'durDiff=${_fmtDurDiff(scored.durDiffSec)} '
-            'titleSim=${scored.titleSim.toStringAsFixed(2)} '
-            'artist=${scored.artistMatches ? 'match' : 'miss'} '
-            'candidates=${hit.candidateCount} synced=${result.synced.length}',
-      );
+      if (scored != null) {
+        logEvent(
+          'lyrics',
+          'fetch id=${track.id} source=network found=true '
+              'provider=${result.provider} query=${chosen.query} '
+              'durDiff=${_fmtDurDiff(scored.durDiffSec)} '
+              'titleSim=${scored.titleSim.toStringAsFixed(2)} '
+              'artist=${scored.artistMatches ? 'match' : 'miss'} '
+              'candidates=${chosen.candidateCount} '
+              'plainFallback=$isPlainFallback$upgradedPart '
+              'synced=${result.synced.length}',
+        );
+      } else {
+        final ytmSrc = chosen.ytmSource;
+        final attrPart =
+            ytmSrc != null && ytmSrc.isNotEmpty ? ' attribution=$ytmSrc' : '';
+        logEvent(
+          'lyrics',
+          'fetch id=${track.id} source=network found=true '
+              'provider=${result.provider} query=${chosen.query} '
+              'plainFallback=$isPlainFallback$upgradedPart '
+              'synced=${result.synced.length}$attrPart',
+        );
+      }
       return result;
     }
 

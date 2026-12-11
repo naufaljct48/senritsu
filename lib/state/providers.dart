@@ -29,7 +29,10 @@ final spotifyServiceProvider = Provider<SpotifyService>(
 );
 
 final lyricsServiceProvider = Provider<LyricsService>(
-  (ref) => LyricsService(),
+  (ref) => LyricsService(
+    ytMusicLyrics: (videoId) =>
+        ref.read(innerTubeServiceProvider).fetchLyrics(videoId),
+  ),
 );
 
 final romanizerServiceProvider = Provider<RomanizerService>(
