@@ -1,0 +1,183 @@
+name: Release
+
+# release-please keeps a release PR open on main. Merging it creates the tag and
+# the GitHub Release; the build jobs below then attach the APK and IPA to it.
+# A tag or release made with GITHUB_TOKEN does not trigger other workflows, so the
+# builds must live in this workflow, gated on release-please's outputs.
+on:
+  push:
+    branches: [ main ]
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release PR / tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  android:
+    name: Build signed APK
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      built: ${{ steps.keystore.outputs.present }}
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Check for signing keystore
+        id: keystore
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::APK skipped: no signing keystore configured (secret ANDROID_KEYSTORE_BASE64 is empty). A debug-signed APK is never published because it cannot update existing installs."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout release tag
+        if: steps.keystore.outputs.present == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Setup Java
+        if: steps.keystore.outputs.present == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        if: steps.keystore.outputs.present == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        if: steps.keystore.outputs.present == 'true'
+        run: flutter pub get
+
+      - name: Write signing config
+        if: steps.keystore.outputs.present == 'true'
+        run: |
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+          {
+            echo "storeFile=release.jks"
+            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
+          } > android/key.properties
+
+      # versionCode comes from the +N in pubspec.yaml, which release-please's
+      # Dart updater increments on every release.
+      - name: Build release APK
+        if: steps.keystore.outputs.present == 'true'
+        run: |
+          flutter build apk --release
+          mv build/app/outputs/flutter-apk/app-release.apk "build/app/outputs/flutter-apk/Senritsu-$TAG.apk"
+
+      - name: Upload APK artifact
+        if: steps.keystore.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Senritsu-Android-APK
+          path: build/app/outputs/flutter-apk/Senritsu-${{ env.TAG }}.apk
+
+  ios:
+    name: Build unsigned IPA
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: macos-15-intel
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Runner.app into unsigned .ipa
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 "Senritsu-$TAG-unsigned.ipa" Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Senritsu-iOS-Unsigned-IPA
+          path: build/ipa/Senritsu-${{ env.TAG }}-unsigned.ipa
+
+  upload:
+    name: Attach builds to release
+    needs: [ release-please, android, ios ]
+    # always(): a failed or skipped platform must not block attaching the other one.
+    if: >-
+      always() &&
+      needs.release-please.outputs.release_created == 'true' &&
+      (needs.android.outputs.built == 'true' || needs.ios.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          APK_BUILT: ${{ needs.android.outputs.built }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::warning::No build artifacts to attach to $TAG."
+            exit 0
+          fi
+          ls -l dist
+          if [ "$APK_BUILT" != "true" ]; then
+            echo "::warning::$TAG gets the IPA only (no Android signing keystore configured)."
+          fi
+          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

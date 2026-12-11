@@ -1,0 +1,17 @@
+name: Labeler
+
+# pull_request_target: never checks out or runs PR code; labels come from the changed-file list
+# and the config in .github/labeler.yml on the base branch.
+on:
+  pull_request_target:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    name: Label by path
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@v7

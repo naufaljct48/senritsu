@@ -84,5 +84,4 @@
 ## 4. iOS `.ipa` Build (No Mac Needed)
 
 - GitHub Actions: `.github/workflows/build_ios.yml` (`macos-latest` → `Senritsu-unsigned.ipa`)
-- Codemagic: `codemagic.yaml` (`mac_mini_m2` → `Senritsu-unsigned.ipa`)
 - Install to iPhone 12 via **Sideloadly** or **SideStore**.

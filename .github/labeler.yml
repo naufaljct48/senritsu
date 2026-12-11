@@ -1,0 +1,60 @@
+# Config for actions/labeler v7 (changed-files / any-glob-to-any-file syntax, v5+).
+player:
+  - changed-files:
+      - any-glob-to-any-file:
+          - lib/state/player_controller.dart
+          - lib/features/player/**
+          - lib/data/services/audio_handler.dart
+          - lib/data/services/radio_queue.dart
+
+lyrics:
+  - changed-files:
+      - any-glob-to-any-file:
+          - lib/features/player/lyrics_view.dart
+          - lib/data/services/lyrics_service.dart
+          - lib/data/services/romanizer_service.dart
+
+youtube:
+  - changed-files:
+      - any-glob-to-any-file:
+          - lib/data/services/innertube_service.dart
+          - lib/data/services/stream_selection.dart
+          - lib/data/services/potoken_webview_resolver.dart
+
+spotify:
+  - changed-files:
+      - any-glob-to-any-file:
+          - lib/data/services/spotify_service.dart
+
+ui:
+  - changed-files:
+      - any-glob-to-any-file:
+          - lib/features/**
+          - lib/core/theme/**
+          - lib/core/widgets/**
+
+android:
+  - changed-files:
+      - any-glob-to-any-file:
+          - android/**
+
+ios:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ios/**
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '**/*.md'
+          - docs/**
+
+tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - test/**

@@ -1,0 +1,85 @@
+name: CI
+
+# Runs PR code, so it uses `pull_request` only: fork PRs get a read-only token and no secrets.
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Analyze & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Check version sync (pubspec.yaml vs app_constants.dart)
+        run: |
+          pubspec_version=$(sed -nE 's/^version:[[:space:]]*([^+[:space:]#]+).*/\1/p' pubspec.yaml)
+          app_version=$(sed -nE "s/.*appVersion[[:space:]]*=[[:space:]]*'([^']+)'.*/\1/p" lib/core/constants/app_constants.dart)
+          echo "pubspec.yaml version name: '${pubspec_version}'"
+          echo "AppConstants.appVersion:   '${app_version}'"
+          if [ -z "$pubspec_version" ] || [ -z "$app_version" ]; then
+            echo "::error::Could not read the version from pubspec.yaml or lib/core/constants/app_constants.dart."
+            exit 1
+          fi
+          if [ "$pubspec_version" != "$app_version" ]; then
+            echo "::error file=lib/core/constants/app_constants.dart::appVersion '${app_version}' does not match pubspec.yaml version '${pubspec_version}' (the part before '+'). Update both together."
+            exit 1
+          fi
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+  android-debug:
+    name: Android debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Debug build only: signed with the auto-generated debug key, no secrets needed.
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: senritsu-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 7
