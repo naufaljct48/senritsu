@@ -63,7 +63,7 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -75,13 +75,15 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      # Debug build only: signed with the auto-generated debug key, no secrets needed.
-      - name: Build debug APK
-        run: flutter build apk --debug
+      # Release-mode build so lintVitalRelease and R8 run like in release.yml.
+      # Without android/key.properties it is signed with the runner's debug key,
+      # so it installs for testing but cannot update a real release.
+      - name: Build release-mode APK
+        run: flutter build apk --release
 
-      - name: Upload debug APK
+      - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:
-          name: senritsu-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: senritsu-test-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 7
