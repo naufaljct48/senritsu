@@ -102,7 +102,7 @@ jobs:
 
       - name: Upload APK artifact
         if: steps.keystore.outputs.present == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Senritsu-Android-APK
           path: build/app/outputs/flutter-apk/Senritsu-${{ env.TAG }}.apk
@@ -143,7 +143,7 @@ jobs:
           zip -r -9 "Senritsu-$TAG-unsigned.ipa" Payload
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Senritsu-iOS-Unsigned-IPA
           path: build/ipa/Senritsu-${{ env.TAG }}-unsigned.ipa

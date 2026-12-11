@@ -45,7 +45,7 @@ jobs:
           zip -r -9 Senritsu-unsigned.ipa Payload
 
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Senritsu-iOS-Unsigned-IPA
           path: build/ipa/Senritsu-unsigned.ipa
