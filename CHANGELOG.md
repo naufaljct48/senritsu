@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.2](https://github.com/naufaljct48/senritsu/compare/v0.1.1...v0.1.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* build the Android release with Java 21 so the APK is published ([17e3190](https://github.com/naufaljct48/senritsu/commit/17e31909e304dc6846bb9fd4065893c0b61e6341))
+* match lyrics by title, artist and duration instead of the first search hit ([7441a9b](https://github.com/naufaljct48/senritsu/commit/7441a9b1bcb77df4c90cecc8c8ba139265c33a9f))
+* prefer synced lyrics and fall back to YouTube Music's own lyrics ([ec9929e](https://github.com/naufaljct48/senritsu/commit/ec9929e48060f2d1e030e8563f89dfe5275d5571))
+
 ## [0.1.1](https://github.com/naufaljct48/senritsu/compare/v0.1.0...v0.1.1) (2026-12-11)
 
 
