@@ -21,6 +21,9 @@ class Track {
   /// International Standard Recording Code for exact studio-version matching.
   final String? isrc;
 
+  /// YouTube user upload (UGC) flag; only read right after a radio fetch, so not serialized.
+  final bool isUserUpload;
+
   const Track({
     required this.id,
     required this.title,
@@ -32,6 +35,7 @@ class Track {
     this.videoId,
     this.spotifyId,
     this.isrc,
+    this.isUserUpload = false,
   });
 
   Track copyWith({
@@ -52,6 +56,7 @@ class Track {
       videoId: videoId ?? this.videoId,
       spotifyId: spotifyId ?? this.spotifyId,
       isrc: isrc ?? this.isrc,
+      isUserUpload: isUserUpload,
     );
   }
 

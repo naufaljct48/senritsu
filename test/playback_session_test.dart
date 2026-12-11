@@ -485,6 +485,35 @@ void main() {
       expect(await storage.getPlaybackSession(), isNull);
     });
 
+    test('round-trips radioSeedVideoId and tolerates states saved without it', () {
+      const withSeed = SavedPlaybackState(
+        index: 2,
+        trackId: 't2',
+        positionMs: 1000,
+        shuffle: false,
+        repeatMode: 'off',
+        radioSeedVideoId: 'origin',
+      );
+      final decoded = SavedPlaybackState.tryFromJson(
+        jsonDecode(jsonEncode(withSeed.toJson())),
+      );
+      expect(decoded, withSeed);
+      expect(decoded!.radioSeedVideoId, 'origin');
+      expect(decoded == _saved(index: 2, trackId: 't2', positionMs: 1000), isFalse);
+
+      final legacy = _saved().toJson();
+      expect(legacy.containsKey('radioSeedVideoId'), isFalse);
+      final old = SavedPlaybackState.tryFromJson(jsonDecode(jsonEncode(legacy)));
+      expect(old, _saved());
+      expect(old!.radioSeedVideoId, isNull);
+
+      final badSeed = SavedPlaybackState.tryFromJson({
+        ..._saved().toJson(),
+        'radioSeedVideoId': 42,
+      });
+      expect(badSeed?.radioSeedVideoId, isNull);
+    });
+
     test('returns null without throwing on corrupt or partial values', () async {
       final validQueue = jsonEncode([_yt('t0').toJson()]);
       final validState = jsonEncode(_saved().toJson());

@@ -58,12 +58,16 @@ class SavedPlaybackState {
   final bool shuffle;
   final String repeatMode;
 
+  /// Origin videoId of the active auto-queue radio, if any.
+  final String? radioSeedVideoId;
+
   const SavedPlaybackState({
     required this.index,
     required this.trackId,
     required this.positionMs,
     required this.shuffle,
     required this.repeatMode,
+    this.radioSeedVideoId,
   });
 
   Map<String, dynamic> toJson() => {
@@ -72,6 +76,7 @@ class SavedPlaybackState {
         'positionMs': positionMs,
         'shuffle': shuffle,
         'repeatMode': repeatMode,
+        if (radioSeedVideoId != null) 'radioSeedVideoId': radioSeedVideoId,
       };
 
   static SavedPlaybackState? tryFromJson(dynamic json) {
@@ -81,6 +86,7 @@ class SavedPlaybackState {
     final positionMs = json['positionMs'];
     final shuffle = json['shuffle'];
     final repeatMode = json['repeatMode'];
+    final radioSeed = json['radioSeedVideoId'];
     if (index is! int ||
         trackId is! String ||
         trackId.isEmpty ||
@@ -95,6 +101,8 @@ class SavedPlaybackState {
       positionMs: positionMs,
       shuffle: shuffle,
       repeatMode: repeatMode,
+      radioSeedVideoId:
+          radioSeed is String && radioSeed.isNotEmpty ? radioSeed : null,
     );
   }
 
@@ -105,11 +113,12 @@ class SavedPlaybackState {
       other.trackId == trackId &&
       other.positionMs == positionMs &&
       other.shuffle == shuffle &&
-      other.repeatMode == repeatMode;
+      other.repeatMode == repeatMode &&
+      other.radioSeedVideoId == radioSeedVideoId;
 
   @override
-  int get hashCode =>
-      Object.hash(index, trackId, positionMs, shuffle, repeatMode);
+  int get hashCode => Object.hash(
+      index, trackId, positionMs, shuffle, repeatMode, radioSeedVideoId);
 }
 
 class LocalStorage {
@@ -132,6 +141,17 @@ class LocalStorage {
   static const _keyRomanizedCache = 'romanized_cache_v1';
   static const _keyPlaybackQueue = 'playback_session_queue';
   static const _keyPlaybackState = 'playback_session_state';
+  static const _keySkippedUpdateVersion = 'update_skipped_version';
+
+  Future<String?> getSkippedUpdateVersion() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_keySkippedUpdateVersion);
+  }
+
+  Future<void> setSkippedUpdateVersion(String version) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keySkippedUpdateVersion, version);
+  }
 
   Future<String?> getSpotifySpDc() async {
     final prefs = await SharedPreferences.getInstance();

@@ -24,6 +24,7 @@ Track _track(
   String artist = 'Artist',
   String? videoId,
   TrackSource source = TrackSource.youtubeMusic,
+  bool ugc = false,
 }) =>
     Track(
       id: id,
@@ -32,6 +33,7 @@ Track _track(
       duration: const Duration(minutes: 3, seconds: 30),
       source: source,
       videoId: videoId ?? id,
+      isUserUpload: ugc,
     );
 
 class _FakePlayerState implements PlayerState {
@@ -275,9 +277,19 @@ void main() {
   });
 
   group('InnerTubeService.parseRadioResponse', () {
-    Map<String, dynamic> videoItem(String id, String title, String artist, String dur) => {
+    Map<String, dynamic> videoItem(String id, String title, String artist, String dur,
+            {String? videoType}) =>
+        {
           'playlistPanelVideoRenderer': {
             'videoId': id,
+            if (videoType != null)
+              'navigationEndpoint': {
+                'watchEndpoint': {
+                  'watchEndpointMusicSupportedConfigs': {
+                    'watchEndpointMusicConfig': {'musicVideoType': videoType},
+                  },
+                },
+              },
             'title': {
               'runs': [
                 {'text': title},
@@ -363,6 +375,27 @@ void main() {
       expect(page.continuation, 'tok_page_3');
       expect(page.tracks.map((t) => t.id), ['yt:vid3']);
     });
+
+    test('flags MUSIC_VIDEO_TYPE_UGC items as user uploads', () {
+      final data = {
+        'continuationContents': {
+          'playlistPanelContinuation': {
+            'contents': [
+              videoItem('ugc', 'Naruto opening 7 full', 'Fan', '3:00',
+                  videoType: 'MUSIC_VIDEO_TYPE_UGC'),
+              videoItem('omv', 'Blue Bird', 'Ikimonogakari', '3:36',
+                  videoType: 'MUSIC_VIDEO_TYPE_OMV'),
+              videoItem('atv', 'Over Drive', 'Judy & Mary', '4:58',
+                  videoType: 'MUSIC_VIDEO_TYPE_ATV'),
+              videoItem('none', 'Sobakasu', 'Judy & Mary', '4:16'),
+            ],
+          },
+        },
+      };
+
+      final page = InnerTubeService.parseRadioResponse(data);
+      expect(page.tracks.map((t) => t.isUserUpload), [true, false, false, false]);
+    });
   });
 
   group('PlayerController radio queue', () {
@@ -389,7 +422,10 @@ void main() {
       await _flush();
 
       final s = h.container.read(playerControllerProvider);
-      expect(h.innerTube.requests, hasLength(1));
+      // A short first page tries the continuation once; it only repeats, and
+      // the origin page was already fetched in this fill, so it stops there.
+      expect(h.innerTube.requests, hasLength(2));
+      expect(h.innerTube.requests[1].continuation, 'c2');
       expect(s.queue.map((t) => t.id), ['yt:seed', 'yt:r1', 'yt:r2']);
       expect(s.currentIndex, 0);
     });
@@ -469,51 +505,175 @@ void main() {
       );
     });
 
-    test('uses continuation when topping up near queue end and re-seeds if continuation repeats',
+    test('uses continuation when topping up near queue end and restarts from the origin if continuation repeats',
         () async {
       final h = _makeHarness();
+      var originCalls = 0;
       h.innerTube.handler = (req) async {
-        if (req.continuation == null && req.videoId == 'seed') {
+        if (req.continuation == null) {
+          originCalls++;
+          if (originCalls == 1) {
+            return (
+              tracks: [
+                for (var i = 1; i <= 20; i++) _track('yt:r$i', 'Song $i', videoId: 'r$i'),
+              ],
+              playlistId: 'RDAMVMseed',
+              continuation: 'tok2',
+            );
+          }
           return (
-            tracks: [
-              _track('yt:r1', 'Song One', videoId: 'r1'),
-              _track('yt:r2', 'Song Two', videoId: 'r2'),
-              _track('yt:r3', 'Song Three', videoId: 'r3'),
-            ],
+            tracks: [_track('yt:r21', 'Song 21', videoId: 'r21')],
             playlistId: 'RDAMVMseed',
-            continuation: 'tok2',
-          );
-        }
-        if (req.continuation == 'tok2') {
-          return (
-            tracks: [_track('yt:r1', 'Song One', videoId: 'r1')],
-            playlistId: 'RDAMVMseed',
-            continuation: 'tok3',
+            continuation: null,
           );
         }
         return (
-          tracks: [_track('yt:r4', 'Song Four', videoId: 'r4')],
-          playlistId: 'RDAMVMr3',
-          continuation: 'tok4',
+          tracks: [_track('yt:r1', 'Song 1', videoId: 'r1')],
+          playlistId: 'RDAMVMseed',
+          continuation: 'tok3',
         );
       };
 
       await h.controller.playTrack(_track('yt:seed', 'Sobakasu', videoId: 'seed'));
       await _flush();
       expect(h.innerTube.requests, hasLength(1));
+      expect(h.container.read(playerControllerProvider).queue, hasLength(19));
 
-      // Moving to index 1 leaves 2 tracks remaining (at threshold), triggering continuation then re-seed.
+      // Index 17 of 19 leaves 1 track remaining, triggering the refill.
+      await h.controller.jumpToQueueIndex(17);
+      await _flush();
+
+      final reqs = h.innerTube.requests;
+      expect(reqs, hasLength(3));
+      expect(reqs[1].continuation, 'tok2');
+      expect(reqs[2].continuation, isNull);
+      expect(reqs[2].playlistId, isNull);
+      expect(reqs.map((r) => r.videoId), everyElement('seed'));
+      expect(
+        h.container.read(playerControllerProvider).queue.skip(19).map((t) => t.id),
+        ['yt:r19', 'yt:r20', 'yt:r21'],
+      );
+    });
+
+    test('keeps leftover candidates and refills from them without a request',
+        () async {
+      final h = _makeHarness();
+      h.innerTube.handler = (req) async => (
+            tracks: [
+              for (var i = 1; i <= 40; i++) _track('yt:r$i', 'Song $i', videoId: 'r$i'),
+            ],
+            playlistId: 'RDAMVMseed',
+            continuation: 'tok2',
+          );
+
+      await h.controller.playTrack(_track('yt:seed', 'Sobakasu', videoId: 'seed'));
+      await _flush();
+      expect(h.innerTube.requests, hasLength(1));
+      expect(h.container.read(playerControllerProvider).queue, hasLength(19));
+
+      await h.controller.jumpToQueueIndex(17);
+      await _flush();
+
+      final s = h.container.read(playerControllerProvider);
+      expect(h.innerTube.requests, hasLength(1));
+      expect(s.queue, hasLength(34));
+      expect(s.queue.skip(19).first.id, 'yt:r19');
+      expect(s.queue.last.id, 'yt:r33');
+    });
+
+    test('user uploads only fill in after official tracks run short', () async {
+      final h = _makeHarness();
+      h.innerTube.handler = (req) async => (
+            tracks: [
+              _track('yt:u1', 'Naruto opening 7 full', videoId: 'u1', ugc: true),
+              for (var i = 1; i <= 20; i++) _track('yt:o$i', 'Song $i', videoId: 'o$i'),
+            ],
+            playlistId: 'RDAMVMseed',
+            continuation: null,
+          );
+
+      await h.controller.playTrack(_track('yt:seed', 'Sobakasu', videoId: 'seed'));
+      await _flush();
+      var s = h.container.read(playerControllerProvider);
+      expect(s.queue, hasLength(19));
+      expect(s.queue.any((t) => t.id == 'yt:u1'), isFalse);
+
+      await h.controller.jumpToQueueIndex(17);
+      await _flush();
+
+      s = h.container.read(playerControllerProvider);
+      expect(s.queue.skip(19).map((t) => t.id), ['yt:o19', 'yt:o20', 'yt:u1']);
+      expect(h.innerTube.requests.map((r) => r.videoId), everyElement('seed'));
+    });
+
+    test('loops back to origin-related tracks once the pool is exhausted',
+        () async {
+      final h = _makeHarness();
+      final context = [
+        for (var i = 0; i < 45; i++) _track('yt:h$i', 'History Song $i', videoId: 'h$i'),
+      ];
+      final h0 = _track('yt:h0', 'History Song 0', videoId: 'h0');
+      final h1 = _track('yt:h1', 'History Song 1', videoId: 'h1');
+      final x1 = _track('yt:x1', 'Extra One', videoId: 'x1');
+      final x2 = _track('yt:x2', 'Extra Two', videoId: 'x2');
+      final x3 = _track('yt:x3', 'Extra Three', videoId: 'x3');
+      h.innerTube.handler = (req) async => switch (req.continuation) {
+            null => (tracks: [h0, h1, x1], playlistId: 'RDAMVMh44', continuation: 'tok2'),
+            'tok2' => (tracks: [h0, x2], playlistId: 'RDAMVMh44', continuation: 'tok3'),
+            'tok3' => (tracks: [h1, x3], playlistId: 'RDAMVMh44', continuation: 'tok4'),
+            _ => (tracks: [h0, x1], playlistId: 'RDAMVMh44', continuation: 'tok5'),
+          };
+
+      await h.controller.playTrack(context.last, contextQueue: context);
+      await _flush();
+      // End of context: the fill appends x1..x3 (3 requests), trims h0..h3 into
+      // history, advances to x1, and the near-end refill finds nothing fresh.
       await h.controller.skipToNext();
       await _flush();
 
-      expect(h.innerTube.requests.length, 3);
-      expect(h.innerTube.requests[1].continuation, 'tok2');
-      expect(h.innerTube.requests[2].continuation, isNull);
-      expect(h.innerTube.requests[2].videoId, 'r3');
-      expect(
-        h.container.read(playerControllerProvider).queue.map((t) => t.id),
-        ['yt:seed', 'yt:r1', 'yt:r2', 'yt:r3', 'yt:r4'],
-      );
+      final reqs = h.innerTube.requests;
+      expect(reqs, hasLength(5));
+      expect(reqs[3].continuation, 'tok4');
+      expect(reqs[4].continuation, isNull);
+      expect(reqs.map((r) => r.videoId), everyElement('h44'));
+      final ids = h.container.read(playerControllerProvider).queue.map((t) => t.id).toList();
+      expect(ids.sublist(ids.indexOf('yt:x3') + 1), ['yt:h0', 'yt:h1']);
+    });
+
+    test('restored session keeps refilling from the saved radio origin', () async {
+      final queue = [
+        _track('yt:a', 'Alpha', videoId: 'a'),
+        _track('yt:b', 'Beta', videoId: 'b'),
+        _track('yt:c', 'Gamma', videoId: 'c'),
+      ];
+      SharedPreferences.setMockInitialValues({
+        'playback_session_queue': jsonEncode(queue.map((t) => t.toJson()).toList()),
+        'playback_session_state': jsonEncode(const SavedPlaybackState(
+          index: 0,
+          trackId: 'yt:a',
+          positionMs: 0,
+          shuffle: false,
+          repeatMode: 'off',
+          radioSeedVideoId: 'origin',
+        ).toJson()),
+      });
+      final h = _makeHarness();
+      h.innerTube.handler = (req) async => (
+            tracks: [_track('yt:o1', 'Origin Related', videoId: 'o1')],
+            playlistId: 'RDAMVMorigin',
+            continuation: null,
+          );
+      await _flush();
+      expect(h.container.read(playerControllerProvider).queue, hasLength(3));
+
+      await h.controller.jumpToQueueIndex(1);
+      await _flush();
+
+      expect(h.innerTube.requests, hasLength(1));
+      expect(h.innerTube.requests.single.videoId, 'origin');
+      expect(h.innerTube.requests.single.continuation, isNull);
+      expect(h.container.read(playerControllerProvider).queue.last.id, 'yt:o1');
+      expect((await LocalStorage().getPlaybackState())?.radioSeedVideoId, 'origin');
     });
 
     test('respects autoQueueEnabled = false', () async {
@@ -549,11 +709,12 @@ void main() {
       h.controller.cycleRepeatMode();
       await h.controller.playTrack(_track('yt:seed', 'Sobakasu', videoId: 'seed'));
       await _flush();
-      expect(h.innerTube.requests, hasLength(1));
+      // Initial page + one (repeating) continuation try.
+      expect(h.innerTube.requests, hasLength(2));
 
       await h.controller.jumpToQueueIndex(2);
       await _flush();
-      expect(h.innerTube.requests, hasLength(1));
+      expect(h.innerTube.requests, hasLength(2));
 
       // Switch back to repeat-off (all -> one -> off) and turn on shuffle.
       h.controller.cycleRepeatMode();
@@ -561,7 +722,7 @@ void main() {
       h.controller.toggleShuffle();
       await h.controller.jumpToQueueIndex(3);
       await _flush();
-      expect(h.innerTube.requests, hasLength(1));
+      expect(h.innerTube.requests, hasLength(2));
     });
 
     test('trims old radio history past limit while still excluding trimmed tracks',
@@ -570,15 +731,24 @@ void main() {
       final longList = [
         for (var i = 0; i < 45; i++) _track('yt:h$i', 'History Song $i', videoId: 'h$i'),
       ];
-      h.innerTube.handler = (req) async => (
-            tracks: [
-              _track('yt:h0', 'History Song 0', videoId: 'h0'),
+      // Every page carries one brand-new track so the pool never runs dry
+      // (an exhausted pool deliberately loops back past trimmed history).
+      var page = 0;
+      h.innerTube.handler = (req) async {
+        page++;
+        return (
+          tracks: [
+            _track('yt:h0', 'History Song 0', videoId: 'h0'),
+            if (page == 1) ...[
               _track('yt:fresh1', 'Brand New One', videoId: 'fresh1'),
               _track('yt:fresh2', 'Brand New Two', videoId: 'fresh2'),
-            ],
-            playlistId: 'RDAMVMh44',
-            continuation: 'tokNext',
-          );
+            ] else
+              _track('yt:more$page', 'More Song $page', videoId: 'more$page'),
+          ],
+          playlistId: 'RDAMVMh44',
+          continuation: 'tokNext',
+        );
+      };
 
       await h.controller.playTrack(longList.last, contextQueue: longList);
       await _flush();

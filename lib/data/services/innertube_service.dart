@@ -568,6 +568,10 @@ class InnerTubeService {
           duration: parseDurationText(lengthText),
           source: TrackSource.youtubeMusic,
           videoId: id,
+          isUserUpload: renderer['navigationEndpoint']?['watchEndpoint']
+                      ?['watchEndpointMusicSupportedConfigs']
+                  ?['watchEndpointMusicConfig']?['musicVideoType'] ==
+              'MUSIC_VIDEO_TYPE_UGC',
         ),
       );
       if (tracks.length >= limit) break;

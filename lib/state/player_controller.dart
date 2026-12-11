@@ -286,7 +286,11 @@ class PlaybackSessionTracker {
     _lastStateSaveAt = _now();
   }
 
-  Future<void> save(PlayerUiState s, {bool periodic = false}) {
+  Future<void> save(
+    PlayerUiState s, {
+    bool periodic = false,
+    String? radioSeedVideoId,
+  }) {
     final track = s.currentTrack;
     if (track == null) {
       if (!_hasPersisted) return Future.value();
@@ -311,6 +315,7 @@ class PlaybackSessionTracker {
       positionMs: max(0, s.position.inMilliseconds),
       shuffle: s.shuffle,
       repeatMode: s.repeatMode.name,
+      radioSeedVideoId: radioSeedVideoId,
     );
 
     final writeQueue = !_sameQueue(_savedQueue, s.queue);
@@ -400,6 +405,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   int _radioFillEpoch = -1;
   String? _radioPlaylistId;
   String? _radioContinuation;
+  /// Video the radio epoch started from; every fresh radio page is seeded here.
+  String? _radioSeedVideoId;
+  /// Filtered radio candidates not yet appended (official tracks / user uploads).
+  List<Track> _radioOfficialBuffer = [];
+  List<Track> _radioUploadBuffer = [];
   Future<void>? _radioFillFuture;
   final List<Track> _trimmedRadioHistory = [];
   bool _isAdvancing = false;
@@ -421,7 +431,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     unawaited(_restoreSession());
   }
 
-  void _saveSession() => unawaited(_session.save(state).catchError((Object _) {}));
+  void _saveSession() => unawaited(
+        _session
+            .save(state, radioSeedVideoId: _radioMode ? _radioSeedVideoId : null)
+            .catchError((Object _) {}),
+      );
 
   bool get _canApplyRestore =>
       _retryGate.load == 0 &&
@@ -451,6 +465,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _radioMode = enabled;
     _radioPlaylistId = null;
     _radioContinuation = null;
+    _radioSeedVideoId = null;
+    _radioOfficialBuffer = [];
+    _radioUploadBuffer = [];
     _radioFillFuture = null;
     _radioFillEpoch = -1;
     _trimmedRadioHistory.clear();
@@ -493,50 +510,75 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     required int targetCount,
     required bool enableRadio,
   }) async {
-    final usedContinuation =
-        _radioContinuation != null && _radioPlaylistId != null;
-    var page = await _innerTube.fetchRadioPage(
-      videoId: seedVideoId,
-      playlistId: usedContinuation ? _radioPlaylistId : null,
-      continuation: usedContinuation ? _radioContinuation : null,
-    );
-    if (!mounted || epoch != _radioEpoch) return;
+    // Every fresh page comes from the epoch's origin so the radio never drifts
+    // away from the song the user started from.
+    final origin = _radioSeedVideoId ??= seedVideoId;
+    List<Track> filter(Iterable<Track> tracks, List<Track> existing) =>
+        filterRadioCandidates(tracks, existing: existing, seed: state.currentTrack);
 
-    var fresh = filterRadioCandidates(
-      page.tracks,
-      existing: [..._trimmedRadioHistory, ...state.queue],
-      seed: state.currentTrack,
-    );
+    final played = [..._trimmedRadioHistory, ...state.queue];
+    _radioOfficialBuffer = filter(_radioOfficialBuffer, played);
+    _radioUploadBuffer =
+        filter(_radioUploadBuffer, [...played, ..._radioOfficialBuffer]);
 
-    var activeSeed = seedVideoId;
-    var continued = usedContinuation;
-    if (fresh.isEmpty && usedContinuation) {
-      activeSeed = state.queue
-              .map((t) => t.videoId)
-              .whereType<String>()
-              .where((v) => v.isNotEmpty)
-              .lastOrNull ??
-          seedVideoId;
-      continued = false;
-      page = await _innerTube.fetchRadioPage(videoId: activeSeed);
-      if (!mounted || epoch != _radioEpoch) return;
-      fresh = filterRadioCandidates(
-        page.tracks,
-        existing: [..._trimmedRadioHistory, ...state.queue],
-        seed: state.currentTrack,
+    var requests = 0;
+    var fetchedOrigin = false;
+    while (_radioOfficialBuffer.length < targetCount && requests < 3) {
+      final continued = _radioContinuation != null && _radioPlaylistId != null;
+      // At most one fresh origin page per fill: a second one would repeat it.
+      if (!continued && fetchedOrigin) break;
+      final page = await _innerTube.fetchRadioPage(
+        videoId: origin,
+        playlistId: continued ? _radioPlaylistId : null,
+        continuation: continued ? _radioContinuation : null,
       );
+      requests++;
+      if (!mounted || epoch != _radioEpoch) return;
+      // Failed fetch: keep cursor and origin so a later fill can retry.
+      if (page.tracks.isEmpty && page.playlistId == null) break;
+      if (!continued) fetchedOrigin = true;
+      _radioPlaylistId = page.playlistId;
+      _radioContinuation = page.continuation;
+
+      var fresh = filter(page.tracks, [
+        ..._trimmedRadioHistory,
+        ...state.queue,
+        ..._radioOfficialBuffer,
+        ..._radioUploadBuffer,
+      ]);
+      if (fresh.isEmpty && continued) {
+        _radioContinuation = null; // restart from the origin next iteration
+        continue;
+      }
+      final stop = fresh.isEmpty;
+      if (stop && _radioOfficialBuffer.isEmpty && _radioUploadBuffer.isEmpty) {
+        // Pool exhausted: loop back to the origin's related songs that are
+        // not in the queue right now instead of stalling or drifting.
+        fresh = filter(page.tracks, state.queue);
+      }
+      for (final t in fresh) {
+        (t.isUserUpload ? _radioUploadBuffer : _radioOfficialBuffer).add(t);
+      }
+      if (stop) break;
     }
 
-    _radioPlaylistId = page.playlistId;
-    _radioContinuation = page.continuation;
-
-    final toAdd =
-        fresh.length > targetCount ? fresh.sublist(0, targetCount) : fresh;
+    // Official tracks first; user uploads only top up a short official buffer.
+    final fromOfficial = min(targetCount, _radioOfficialBuffer.length);
+    final fromUploads =
+        min(targetCount - fromOfficial, _radioUploadBuffer.length);
+    final toAdd = [
+      ..._radioOfficialBuffer.take(fromOfficial),
+      ..._radioUploadBuffer.take(fromUploads),
+    ];
+    _radioOfficialBuffer = _radioOfficialBuffer.sublist(fromOfficial);
+    _radioUploadBuffer = _radioUploadBuffer.sublist(fromUploads);
+    final buffered = '${_radioOfficialBuffer.length}+${_radioUploadBuffer.length}';
     if (toAdd.isEmpty) {
       logEvent(
         'player',
-        'radio fill seed=$activeSeed added=0 total=${state.queue.length} '
-            'hasMore=${_radioContinuation != null} cont=$continued',
+        'radio fill origin=$origin added=0 total=${state.queue.length} '
+            'hasMore=${_radioContinuation != null} requests=$requests '
+            'buffered=$buffered',
       );
       return;
     }
@@ -561,9 +603,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _saveSession();
     logEvent(
       'player',
-      'radio fill seed=$activeSeed added=${toAdd.length} '
+      'radio fill origin=$origin added=${toAdd.length} '
           'total=${updatedQueue.length} hasMore=${_radioContinuation != null} '
-          'cont=$continued',
+          'requests=$requests buffered=$buffered',
     );
   }
 
@@ -613,7 +655,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           'shuffle=${restored.shuffle} repeat=${restored.repeatMode.name}',
     );
     _session.seed(restored);
-    _resetRadio(enabled: false);
+    final radioSeed = restored.rawState.radioSeedVideoId;
+    _resetRadio(enabled: radioSeed != null);
+    _radioSeedVideoId = radioSeed;
     _pendingRestorePosition = restored.position;
     _lastEmittedPosition = restored.position;
     state = state.copyWith(
@@ -735,7 +779,13 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           _maybePreResolveNextTrack(pos);
           if (state.isPlaying && !state.isResolving) {
             unawaited(
-              _session.save(state, periodic: true).catchError((Object _) {}),
+              _session
+                  .save(
+                    state,
+                    periodic: true,
+                    radioSeedVideoId: _radioMode ? _radioSeedVideoId : null,
+                  )
+                  .catchError((Object _) {}),
             );
           }
         }
