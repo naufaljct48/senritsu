@@ -1,6 +1,5 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "bootstrap-sha": "a9e4d778d6d7a61bbe0b656ae424de0f716388bd",
   "packages": {
     ".": {
       "release-type": "dart",
@@ -12,7 +11,8 @@
           "type": "generic",
           "path": "lib/core/constants/app_constants.dart"
         }
-      ]
+      ],
+      "initial-version": "0.1.0"
     }
   }
 }
