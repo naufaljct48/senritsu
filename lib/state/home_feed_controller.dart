@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
+import '../core/app_log.dart';
 import '../data/models/track.dart';
 import '../data/services/innertube_service.dart';
 import '../data/services/radio_queue.dart';
@@ -60,7 +61,9 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
   }
 
   Future<HomeShelf?> _buildSeedShelf(Track seed, String videoId) async {
-    final rawRelated = await _innerTube.fetchRelatedTracks(videoId, limit: 25);
+    final rawRelated = await _innerTube
+        .fetchRelatedTracks(videoId, limit: 25)
+        .timeout(const Duration(seconds: 12), onTimeout: () => <Track>[]);
     final related = filterRadioCandidates(
       rawRelated,
       existing: [seed],
@@ -80,9 +83,13 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
     if (seed == null) return;
     final gen = _refreshGen;
     _seededVideoId = seed.videoId;
-    final shelf = await _buildSeedShelf(seed.track, seed.videoId);
-    if (!mounted || gen != _refreshGen || shelf == null) return;
-    state = state.copyWith(shelves: [shelf, ...state.shelves]);
+    try {
+      final shelf = await _buildSeedShelf(seed.track, seed.videoId);
+      if (!mounted || gen != _refreshGen || shelf == null) return;
+      state = state.copyWith(shelves: [shelf, ...state.shelves]);
+    } catch (e) {
+      logEvent('home', 'related failed: ${e.runtimeType}');
+    }
   }
 
   Future<void> refresh() async {
@@ -104,7 +111,9 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
       }
 
       // 2. Live YouTube Music algorithmic Home feed
-      final ytmShelves = await _innerTube.fetchYtMusicHomeShelves();
+      final ytmShelves = await _innerTube
+          .fetchYtMusicHomeShelves()
+          .timeout(const Duration(seconds: 12), onTimeout: () => <HomeShelf>[]);
       if (!mounted || gen != _refreshGen) return;
       shelves.addAll(ytmShelves);
 
@@ -122,10 +131,9 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
 
       // 3. Fallback curated discovery if network returned empty shelves
       if (shelves.isEmpty) {
-        final picks = await _innerTube.searchSongs(
-          'Japanese lo-fi chill anime ost',
-          limit: 10,
-        );
+        final picks = await _innerTube
+            .searchSongs('Japanese lo-fi chill anime ost', limit: 10)
+            .timeout(const Duration(seconds: 12), onTimeout: () => <Track>[]);
         if (!mounted || gen != _refreshGen) return;
         if (picks.isNotEmpty) {
           shelves.add(
@@ -139,6 +147,11 @@ class HomeFeedController extends StateNotifier<HomeFeedState> {
       }
 
       state = HomeFeedState(shelves: shelves, isLoading: false);
+    } catch (e) {
+      logEvent('home', 'refresh failed: ${e.runtimeType}');
+      if (mounted && gen == _refreshGen) {
+        state = state.copyWith(isLoading: false);
+      }
     } finally {
       if (gen == _refreshGen) _isRefreshing = false;
     }

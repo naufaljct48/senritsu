@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/app_log.dart';
 import '../../core/constants/app_constants.dart';
 import '../models/playlist.dart';
 import '../models/theme_settings.dart';
@@ -143,9 +144,48 @@ class LocalStorage {
   static const _keyPlaybackState = 'playback_session_state';
   static const _keySkippedUpdateVersion = 'update_skipped_version';
 
+  // Typed SharedPreferences getters throw when an older or damaged value
+  // has the wrong type. Treat only that key as missing during restoration.
+  static T? _value<T>(SharedPreferences prefs, String key) {
+    final value = prefs.get(key);
+    return value is T ? value : null;
+  }
+
+  // Recover independent library entries without rewriting the stored data.
+  // Playback queues use a stricter reader because the saved index must match.
+  Future<List<T>> _readList<T>(
+    String key,
+    T Function(Map<String, dynamic>) parse,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = _value<String>(prefs, key);
+    if (raw == null) return [];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      logEvent('storage', 'invalid JSON key=$key');
+      return [];
+    }
+    if (decoded is! List) return [];
+    final result = <T>[];
+    for (final item in decoded) {
+      if (item is! Map<String, dynamic>) continue;
+      try {
+        result.add(parse(item));
+      } on TypeError {
+        // Keep the rest of the library if one record has invalid fields.
+      }
+    }
+    if (result.length != decoded.length) {
+      logEvent('storage', 'key=$key skipped=${decoded.length - result.length}');
+    }
+    return result;
+  }
+
   Future<String?> getSkippedUpdateVersion() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keySkippedUpdateVersion);
+    return _value<String>(prefs, _keySkippedUpdateVersion);
   }
 
   Future<void> setSkippedUpdateVersion(String version) async {
@@ -155,7 +195,7 @@ class LocalStorage {
 
   Future<String?> getSpotifySpDc() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keySpotifySpDc);
+    return _value<String>(prefs, _keySpotifySpDc);
   }
 
   Future<void> setSpotifySpDc(String? cookie) async {
@@ -174,9 +214,9 @@ class LocalStorage {
       getSpotifySessionMeta() async {
     final prefs = await SharedPreferences.getInstance();
     return (
-      prefs.getString(_keySpotifyAccessToken),
-      prefs.getInt(_keySpotifyTokenExpiry),
-      prefs.getString(_keySpotifyAccountName),
+      _value<String>(prefs, _keySpotifyAccessToken),
+      _value<int>(prefs, _keySpotifyTokenExpiry),
+      _value<String>(prefs, _keySpotifyAccountName),
     );
   }
 
@@ -199,17 +239,17 @@ class LocalStorage {
 
   Future<String?> getYtMusicCookie() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keyYtMusicCookie);
+    return _value<String>(prefs, _keyYtMusicCookie);
   }
 
   Future<String?> getYtMusicAccountName() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keyYtMusicAccountName);
+    return _value<String>(prefs, _keyYtMusicAccountName);
   }
 
   Future<String?> getYtMusicVisitorData() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_keyYtMusicVisitorData);
+    return _value<String>(prefs, _keyYtMusicVisitorData);
   }
 
   Future<void> setYtMusicAuth({
@@ -235,8 +275,10 @@ class LocalStorage {
 
   Future<List<String>> getPipedInstances() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getStringList(_keyPipedInstances) ??
-        AppConstants.defaultPipedInstances;
+    final values = prefs.get(_keyPipedInstances);
+    return values is List && values.every((e) => e is String)
+        ? values.cast<String>().toList()
+        : AppConstants.defaultPipedInstances;
   }
 
   Future<void> setPipedInstances(List<String> urls) async {
@@ -244,15 +286,8 @@ class LocalStorage {
     await prefs.setStringList(_keyPipedInstances, urls);
   }
 
-  Future<List<Track>> getLikedTracks() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyLikedTracks);
-    if (raw == null) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => Track.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
+  Future<List<Track>> getLikedTracks() =>
+      _readList(_keyLikedTracks, Track.fromJson);
 
   Future<void> saveLikedTracks(List<Track> tracks) async {
     final prefs = await SharedPreferences.getInstance();
@@ -262,15 +297,8 @@ class LocalStorage {
     );
   }
 
-  Future<List<Track>> getDownloadedTracks() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyDownloadedTracks);
-    if (raw == null) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => Track.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
+  Future<List<Track>> getDownloadedTracks() =>
+      _readList(_keyDownloadedTracks, Track.fromJson);
 
   Future<void> saveDownloadedTracks(List<Track> tracks) async {
     final prefs = await SharedPreferences.getInstance();
@@ -280,15 +308,8 @@ class LocalStorage {
     );
   }
 
-  Future<List<Track>> getRecentTracks() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyRecentTracks);
-    if (raw == null) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => Track.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
+  Future<List<Track>> getRecentTracks() =>
+      _readList(_keyRecentTracks, Track.fromJson);
 
   Future<void> saveRecentTracks(List<Track> tracks) async {
     final prefs = await SharedPreferences.getInstance();
@@ -300,7 +321,7 @@ class LocalStorage {
 
   Future<List<SearchHistoryEntry>> getSearchHistory() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keySearchHistory);
+    final raw = _value<String>(prefs, _keySearchHistory);
     if (raw == null) return [];
     try {
       final list = jsonDecode(raw) as List<dynamic>;
@@ -321,15 +342,8 @@ class LocalStorage {
     );
   }
 
-  Future<List<UserPlaylist>> getPlaylists() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyPlaylists);
-    if (raw == null) return [];
-    final list = jsonDecode(raw) as List<dynamic>;
-    return list
-        .map((e) => UserPlaylist.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
+  Future<List<UserPlaylist>> getPlaylists() =>
+      _readList(_keyPlaylists, UserPlaylist.fromJson);
 
   Future<void> savePlaylists(List<UserPlaylist> playlists) async {
     final prefs = await SharedPreferences.getInstance();
@@ -340,10 +354,19 @@ class LocalStorage {
   }
 
   static Map<String, String> _readStringMap(SharedPreferences prefs, String key) {
-    final raw = prefs.getString(key);
+    final raw = _value<String>(prefs, key);
     if (raw == null) return {};
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
-    return decoded.map((k, v) => MapEntry(k, v.toString()));
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return {};
+      return {
+        for (final entry in decoded.entries)
+          if (entry.value is String) entry.key: entry.value as String,
+      };
+    } on FormatException {
+      logEvent('storage', 'invalid JSON key=$key');
+      return {};
+    }
   }
 
   Future<Map<String, String>> _getStringMap(String key) async =>
@@ -373,7 +396,7 @@ class LocalStorage {
 
   Future<ThemeSettings> getThemeSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyThemeSettings);
+    final raw = _value<String>(prefs, _keyThemeSettings);
     if (raw == null) return const ThemeSettings();
     try {
       return ThemeSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
@@ -389,7 +412,7 @@ class LocalStorage {
 
   Future<Map<String, String>> getRomanizedCache() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyRomanizedCache);
+    final raw = _value<String>(prefs, _keyRomanizedCache);
     if (raw == null) return {};
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
@@ -412,7 +435,7 @@ class LocalStorage {
 
   Future<List<Track>?> getPlaybackQueue() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyPlaybackQueue);
+    final raw = _value<String>(prefs, _keyPlaybackQueue);
     if (raw == null) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -440,7 +463,7 @@ class LocalStorage {
 
   Future<SavedPlaybackState?> getPlaybackState() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_keyPlaybackState);
+    final raw = _value<String>(prefs, _keyPlaybackState);
     if (raw == null) return null;
     try {
       return SavedPlaybackState.tryFromJson(jsonDecode(raw));

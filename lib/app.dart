@@ -88,6 +88,8 @@ class _MainShellState extends ConsumerState<_MainShell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      logEvent('app', 'first frame');
       final mb = ref.read(themeControllerProvider).maxStreamCacheMb;
       ref.read(audioHandlerProvider).setMaxStreamCacheMb(mb);
     });
@@ -103,7 +105,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
             ? 'none'
             : 'current=${AppConstants.appVersion} latest=${update.version}',
       );
-      if (update == null) return;
+      if (update == null || !mounted) return;
       final skipped =
           await ref.read(localStorageProvider).getSkippedUpdateVersion();
       if (update.version == skipped || !mounted) return;
@@ -274,6 +276,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
               SplashOverlay(
                 onFinished: () {
                   setState(() => _showSplash = false);
+                  logEvent('app', 'splash finished');
                   _checkForUpdate();
                 },
               ),

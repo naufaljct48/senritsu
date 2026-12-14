@@ -350,6 +350,15 @@ class RomanizerService {
           i++;
           continue;
         }
+
+        // An unknown kanji (or a leading 々) cannot enter the non-kanji
+        // run below. Preserve it and advance even if the dictionary is empty.
+        if (_isKanji(cu)) {
+          tokens.add(input[i]);
+          lastReading = '';
+          i++;
+          continue;
+        }
       }
 
       // 2. Katakana loanword run (keep together as a single word, e.g. クラクラ -> kurakura)

@@ -350,11 +350,13 @@ class HomeScreen extends ConsumerWidget {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      Text(
-                        'Loading YT Music picks for you...',
-                        style: AppTheme.bodyFont(
-                          fontSize: 13,
-                          color: c.inkSecondary,
+                      Flexible(
+                        child: Text(
+                          'Loading YT Music picks for you...',
+                          style: AppTheme.bodyFont(
+                            fontSize: 13,
+                            color: c.inkSecondary,
+                          ),
                         ),
                       ),
                     ],

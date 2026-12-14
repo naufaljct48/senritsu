@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart' hide Track;
+import 'package:senritsu/app.dart';
 import 'package:senritsu/data/models/lyric_line.dart';
 import 'package:senritsu/data/models/track.dart';
 import 'package:senritsu/data/services/audio_handler.dart';
@@ -12,6 +13,9 @@ import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/spotify_service.dart';
 import 'package:senritsu/data/storage/local_storage.dart';
+import 'package:senritsu/features/home/home_screen.dart';
+import 'package:senritsu/features/player/mini_player.dart';
+import 'package:senritsu/features/splash/splash_overlay.dart';
 import 'package:senritsu/state/library_controller.dart';
 import 'package:senritsu/state/player_controller.dart';
 import 'package:senritsu/state/providers.dart';
@@ -161,6 +165,9 @@ class _OpenCall {
 
 class _FakeAudioHandler implements SenritsuAudioHandler {
   @override
+  void setMaxStreamCacheMb(int mb) {}
+
+  @override
   final _FakePlayer player = _FakePlayer();
 
   @override
@@ -237,6 +244,12 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
 }
 
 class _FakeInnerTube extends InnerTubeService {
+  @override
+  Future<List<HomeShelf>> fetchYtMusicHomeShelves() async => [];
+
+  @override
+  Future<List<Track>> searchSongs(String query, {int limit = 18}) async => [];
+
   ResolvedAudioStream? nextStream;
   int resolveCalls = 0;
 
@@ -271,10 +284,12 @@ class _FakeInnerTube extends InnerTubeService {
 
 class _FakeLyrics extends LyricsService {
   final List<String> requestedIds = [];
+  bool fail = false;
 
   @override
   Future<LyricsResult> fetchLyrics(Track track) async {
     requestedIds.add(track.id);
+    if (fail) throw const FormatException('bad lyric');
     return const LyricsResult(synced: [], provider: 'none');
   }
 }
@@ -520,6 +535,8 @@ void main() {
       final cases = <Map<String, Object>>[
         {_queueKey: validQueue},
         {_stateKey: validState},
+        {_queueKey: 42, _stateKey: validState},
+        {_queueKey: validQueue, _stateKey: false},
         {_queueKey: '{bad json', _stateKey: validState},
         {_queueKey: validQueue, _stateKey: '{bad json'},
         {_queueKey: jsonEncode({'not': 'a list'}), _stateKey: validState},
@@ -702,6 +719,75 @@ void main() {
     setUp(() {
       TestWidgetsFlutterBinding.instance
           .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+
+    testWidgets('offline launch dismisses the splash with a restored kanji title',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _seedPrefs([_yt('t0', title: '髙の夜')], _saved());
+      final handler = _FakeAudioHandler();
+      final innerTube = _FakeInnerTube();
+      final container = ProviderContainer(overrides: [
+        audioHandlerProvider.overrideWithValue(handler),
+        innerTubeServiceProvider.overrideWithValue(innerTube),
+        lyricsServiceProvider.overrideWithValue(_FakeLyrics()),
+      ]);
+      addTearDown(handler.dispose);
+      addTearDown(innerTube.dispose);
+      addTearDown(container.dispose);
+      await tester.runAsync(
+        () => container.read(romanizerServiceProvider).ensureLoaded(),
+      );
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: const SenritsuApp(),
+      ));
+      expect(find.byType(SplashOverlay), findsOneWidget);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 950));
+      await tester.pump(const Duration(milliseconds: 420));
+      expect(find.byType(SplashOverlay), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.byType(MiniPlayer), findsOneWidget);
+      expect(find.textContaining('髙 no yoru'), findsOneWidget);
+      expect(handler.opens, isEmpty);
+    });
+
+    test('bad library entries and lyrics do not abort a cold restore', () async {
+      final track = _yt('t0', title: '髙の夜');
+      final likes = jsonEncode([null, {'id': 42}, track.toJson()]);
+      await _seedPrefs([track], _saved(), extra: {
+        'liked_tracks': likes,
+        'recent_tracks': '{',
+        'user_playlists': jsonEncode([{}, {'id': 'p1', 'name': 'One'}]),
+        'downloaded_tracks': likes,
+        'track_video_overrides': 'oops',
+        'track_video_matches': '{"t0":"abc","invalid":false}',
+        'theme_settings': 7,
+        'piped_instances': true,
+        'spotify_sp_dc': 14,
+      });
+      final h = _makeHarness();
+      h.lyrics.fail = true;
+      h.container.read(libraryControllerProvider);
+      await _flush();
+      final lib = h.container.read(libraryControllerProvider);
+      expect(lib.isHydrated, isTrue);
+      expect(lib.likedTracks.single.id, 't0');
+      expect(lib.recentTracks, isEmpty);
+      expect(lib.playlists.single.id, 'p1');
+      expect(lib.videoOverrides, isEmpty);
+      expect(lib.videoMatches, {'t0': 'abc'});
+      expect((await h.storage.getDownloadedTracks()).single.id, 't0');
+      expect((await SharedPreferences.getInstance()).get('liked_tracks'), likes);
+      final player = h.container.read(playerControllerProvider);
+      expect(player.currentTrack?.title, track.title);
+      expect(player.isLoadingLyrics, isFalse);
+      expect(h.lyrics.requestedIds, ['t0']);
+      expect(h.handler.opens, isEmpty);
+      expect(h.storage.clears, 0);
     });
 
     test('restores silently paused without opening audio or resolving streams',

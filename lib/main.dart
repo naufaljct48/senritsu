@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,9 +11,9 @@ import 'core/constants/app_constants.dart';
 import 'data/services/audio_handler.dart';
 import 'state/providers.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await appLog.init();
+  unawaited(appLog.init());
   appLog.attachLifecycleListener();
   logEvent(
     'app',
@@ -22,7 +23,10 @@ Future<void> main() async {
   );
   MediaKit.ensureInitialized();
 
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+      .catchError((Object e) {
+    logEvent('app', 'edge-to-edge unavailable: ${e.runtimeType}');
+  }));
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -32,14 +36,10 @@ Future<void> main() async {
     ),
   );
 
-  final audioHandler = await AudioService.init(
-    builder: () => SenritsuAudioHandler(),
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'dev.senritsu.audio',
-      androidNotificationChannelName: 'Senritsu Playback',
-      androidNotificationOngoing: true,
-    ),
-  );
+  // The UI and platform controls share one player, even if the platform
+  // takes a long time to register the background playback service.
+  final audioHandler = SenritsuAudioHandler();
+  unawaited(_registerAudioService(audioHandler));
 
   runApp(
     ProviderScope(
@@ -49,4 +49,20 @@ Future<void> main() async {
       child: const SenritsuApp(),
     ),
   );
+}
+
+Future<void> _registerAudioService(SenritsuAudioHandler handler) async {
+  try {
+    await AudioService.init(
+      builder: () => handler,
+      config: const AudioServiceConfig(
+        androidNotificationChannelId: 'dev.senritsu.audio',
+        androidNotificationChannelName: 'Senritsu Playback',
+        androidNotificationOngoing: true,
+      ),
+    );
+    logEvent('audio', 'background controls ready');
+  } catch (e) {
+    logEvent('audio', 'background controls unavailable: ${e.runtimeType}');
+  }
 }

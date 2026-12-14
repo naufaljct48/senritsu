@@ -629,7 +629,10 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   }
 
   Future<void> _restoreSession() async {
-    final raw = await _storage.getPlaybackSession();
+    final raw = await _storage.getPlaybackSession().catchError((Object e) {
+      logEvent('player', 'session read failed: ${e.runtimeType}');
+      return null;
+    });
     if (!mounted) return;
     if (!_canApplyRestore) {
       logEvent(
@@ -1572,7 +1575,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   void _loadUiExtras(Track track) {
     _uiExtrasTrackId = track.id;
     unawaited(_extractWatercolorPalette(track.artworkUrl));
-    unawaited(_loadLyrics(track));
+    unawaited(_loadLyrics(track).catchError((Object e) {
+      logEvent('lyrics', 'load failed: ${e.runtimeType}');
+      if (mounted && state.currentTrack?.id == track.id) {
+        state = state.copyWith(isLoadingLyrics: false);
+      }
+    }));
   }
 
   /// Palette and lyrics are skipped while the app is not visible.
