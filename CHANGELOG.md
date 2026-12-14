@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/naufaljct48/senritsu/compare/v0.1.2...v0.1.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* prevent startup freezes on unrecognized kanji and recover offline sessions ([f3d16ed](https://github.com/naufaljct48/senritsu/commit/f3d16edf7b955589a6d3fdd5703efa883dd102e6))
+
 ## [0.1.2](https://github.com/naufaljct48/senritsu/compare/v0.1.1...v0.1.2) (2026-12-11)
 
 
