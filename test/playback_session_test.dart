@@ -4,9 +4,14 @@ import 'dart:ui';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show MaterialApp, Scaffold;
 import 'package:media_kit/media_kit.dart' hide Track;
+import 'package:reicons/reicons.dart';
 import 'package:senritsu/app.dart';
+import 'package:senritsu/core/theme/app_theme.dart';
 import 'package:senritsu/data/models/lyric_line.dart';
+import 'package:senritsu/data/models/playlist.dart';
+import 'package:senritsu/data/models/theme_settings.dart';
 import 'package:senritsu/data/models/track.dart';
 import 'package:senritsu/data/services/audio_handler.dart';
 import 'package:senritsu/data/services/innertube_service.dart';
@@ -15,6 +20,7 @@ import 'package:senritsu/data/services/spotify_service.dart';
 import 'package:senritsu/data/storage/local_storage.dart';
 import 'package:senritsu/features/home/home_screen.dart';
 import 'package:senritsu/features/player/mini_player.dart';
+import 'package:senritsu/features/search/search_screen.dart';
 import 'package:senritsu/features/splash/splash_overlay.dart';
 import 'package:senritsu/state/library_controller.dart';
 import 'package:senritsu/state/player_controller.dart';
@@ -184,6 +190,8 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
   String? lastRawError;
 
   bool cached = false;
+  @override
+  bool playRequested = true;
   int playCalls = 0;
   int pauseCalls = 0;
   final List<Duration> seeks = [];
@@ -251,6 +259,7 @@ class _FakeInnerTube extends InnerTubeService {
   Future<List<Track>> searchSongs(String query, {int limit = 18}) async => [];
 
   ResolvedAudioStream? nextStream;
+  Future<ResolvedAudioStream?> Function(String)? resolve;
   int resolveCalls = 0;
 
   @override
@@ -261,6 +270,7 @@ class _FakeInnerTube extends InnerTubeService {
     bool lowQuality = false,
   }) async {
     resolveCalls++;
+    if (resolve != null) return resolve!(videoId);
     return nextStream;
   }
 
@@ -296,6 +306,11 @@ class _FakeLyrics extends LyricsService {
 
 class _CountingSpotify extends SpotifyService {
   int matchCalls = 0;
+  UserPlaylist? playlist;
+
+  @override
+  Future<UserPlaylist?> fetchPublicPlaylist(String playlistId, {String? spDc}) async =>
+      playlist;
 
   @override
   Future<Track> matchToYouTube(
@@ -890,6 +905,190 @@ void main() {
       expect(h.handler.opens.single.startAt, const Duration(seconds: 64));
       expect(h.handler.seeks, isEmpty);
     });
+
+    testWidgets('Search keeps the imported Spotify playlist through completion',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cached = true;
+      h.spotify.playlist = UserPlaylist(
+        id: 'qa_playlist',
+        name: 'Test playlist',
+        tracks: [_sp('a', videoId: 'v1'), _sp('b', videoId: 'v2')],
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: h.container,
+          child: MaterialApp(
+            theme: AppTheme.dark,
+            home: const Scaffold(
+              body: SearchScreen(
+                initialQuery: 'https://open.spotify.com/playlist/0123456789012345678901',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      // Avoid real network interface discovery under the widget test clock.
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      await tester.tap(find.text('Track a'));
+      await tester.pumpAndSettle();
+      expect(h.container.read(playerControllerProvider).queue, hasLength(2));
+      expect(h.handler.opens.single.track.id, 'a');
+      h.handler.onTrackCompleted!();
+      await tester.pumpAndSettle();
+      expect(h.handler.opens.map((o) => o.track.id), ['a', 'b']);
+    });
+
+    test('Spotify playlist continues from the tapped occurrence of a song', () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cached = true;
+      final queue = [
+        _sp('a', videoId: 'v1'),
+        _sp('b', videoId: 'v2'),
+        _sp('a', videoId: 'v1'),
+        _sp('c', videoId: 'v3'),
+      ];
+      await h.controller.playTrack(queue[2], contextQueue: queue);
+      expect(h.container.read(playerControllerProvider).currentIndex, 2);
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.handler.opens.map((o) => o.track.id), ['a', 'c']);
+    });
+
+    testWidgets('mini player accepts repeated Next taps during loading', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      final pending = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (id) async {
+        if (id == 'slow') return pending.future;
+        return ResolvedAudioStream(url: 'file:///$id');
+      };
+      final queue = [
+        _yt('a', title: 'First'),
+        _sp('b', videoId: 'slow'),
+        _yt('c', title: 'Third'),
+        _sp('d', videoId: 'fourth'),
+      ];
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: h.container,
+          child: MaterialApp(
+            theme: AppTheme.dark,
+            home: const Scaffold(bottomNavigationBar: MiniPlayer()),
+          ),
+        ),
+      );
+      final next = find.byIcon(ReiconFilledIcons.skipNext);
+      await tester.tap(next);
+      await tester.pump();
+      expect(h.innerTube.resolveCalls, 2);
+      expect(h.container.read(playerControllerProvider).isResolving, isTrue);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(find.text('Third'), findsOneWidget);
+      await tester.tap(next);
+      pending.complete(const ResolvedAudioStream(url: 'file:///late'));
+      await tester.pumpAndSettle();
+      expect(find.text('Track d'), findsOneWidget);
+      expect(h.handler.opens.map((o) => o.track.id), ['a', 'c', 'd']);
+      expect(h.handler.opens.every((o) => o.play), isTrue);
+    });
+
+    test('Next while resolving B opens C and ignores a late B result', () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      final started = Completer<void>();
+      final delayed = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (id) async {
+        if (id == 'b') {
+          started.complete();
+          return delayed.future;
+        }
+        return ResolvedAudioStream(url: 'file:///$id');
+      };
+      final queue = [_yt('a'), _sp('spotify-b', videoId: 'b'), _yt('c')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      final firstNext = h.controller.skipToNext();
+      await started.future.timeout(const Duration(seconds: 3));
+      h.handler.onTrackCompleted!(); // Late EOF from A.
+      await h.handler.onSkipNext!();
+      delayed.complete(const ResolvedAudioStream(url: 'file:///b'));
+      await firstNext;
+      expect(h.handler.opens.map((o) => o.track.id), ['a', 'c']);
+      expect(h.handler.opens.last.play, isTrue);
+      expect(h.container.read(playerControllerProvider).currentTrack?.id, 'c');
+    });
+
+    test('completion skips an unmatched Spotify entry in an explicit queue', () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cached = true;
+      final queue = [_sp('a', videoId: 'v1'), _sp('b'), _sp('c', videoId: 'v3')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.handler.opens.map((o) => o.track.id), ['a', 'c']);
+      expect(h.container.read(playerControllerProvider).currentIndex, 2);
+    });
+
+    test('automatic advance stops at three failures and manual Play retries that entry',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cached = true;
+      final queue = [_yt('first'), for (var i = 1; i <= 5; i++) _yt('t$i')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.cached = false;
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.innerTube.resolveCalls, 3);
+      expect(h.container.read(playerControllerProvider).currentTrack?.id, 't3');
+      h.handler.cached = true;
+      await h.handler.onPlayIdle!();
+      expect(h.handler.opens.last.track.id, 't3');
+      expect(h.handler.onPlayIdle, isNull);
+    });
+
+    test('Play retries the selected song after an empty stream result', () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cached = true;
+      await h.controller.playTrack(_yt('old'));
+      h.handler.cached = false;
+      await h.controller.playTrack(_yt('new'));
+      expect(h.container.read(playerControllerProvider).errorMessage, isNotNull);
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 42));
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.container.read(playerControllerProvider).position, Duration.zero);
+      h.innerTube.nextStream = const ResolvedAudioStream(url: 'file:///new');
+      await h.controller.togglePlayPause();
+      expect(h.handler.opens.map((o) => o.track.id), ['old', 'new']);
+      expect(h.handler.playCalls, 0);
+    });
+
+    for (final requested in [true, false]) {
+      test('recovery respects play intent $requested after the engine stops', () async {
+        SharedPreferences.setMockInitialValues({});
+        final h = _makeHarness();
+        h.handler.cached = true;
+        await h.controller.playTrack(_yt('song'));
+        h.handler.player.state.playing = false;
+        h.handler.onPlaybackError!('interrupted');
+        h.handler.onTrackCompleted!();
+        h.handler.playRequested = requested;
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        expect(h.handler.opens, hasLength(2));
+        expect(h.handler.opens.last.play, requested);
+      });
+    }
 
     test('unresolvable restored track keeps queue, reports error, and can retry via play',
         () async {

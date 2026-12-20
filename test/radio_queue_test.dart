@@ -308,6 +308,32 @@ void main() {
           },
         };
 
+    test('keeps wrapped primary songs and ignores unavailable radio entries', () {
+      final blocked = videoItem('blocked', 'Blocked', 'Artist', '3:00');
+      blocked['playlistPanelVideoRenderer']['unplayableText'] = {'runs': []};
+      final page = InnerTubeService.parseRadioResponse({
+        'continuationContents': {
+          'playlistPanelContinuation': {
+            'contents': [
+              blocked,
+              {'playlistPanelVideoWrapperRenderer': {}},
+              {
+                'playlistPanelVideoWrapperRenderer': {
+                  'primaryRenderer': videoItem('song', 'Song', 'Artist', '2:21'),
+                  'counterpart': [
+                    {'counterpartRenderer': videoItem('mv', 'MV', 'Artist', '3:00')},
+                  ],
+                },
+              },
+              videoItem('plain', 'Plain', 'Artist', '4:00'),
+            ],
+          },
+        },
+      });
+      expect(page.tracks.map((t) => t.videoId), ['song', 'plain']);
+      expect(page.tracks.first.duration, const Duration(seconds: 141));
+    });
+
     test('parses initial playlistPanelRenderer and continuation token', () {
       final data = {
         'contents': {
@@ -430,6 +456,22 @@ void main() {
       expect(s.currentIndex, 0);
     });
 
+    test('Spotify completion advances into radio using the matched video', () async {
+      final h = _makeHarness();
+      h.innerTube.handler = (req) async => (
+        tracks: [_track('yt:next', 'Second')],
+        playlistId: 'RDAMVMmatched',
+        continuation: null,
+      );
+      await h.controller.playTrack(
+        _track('sp:first', 'First', source: TrackSource.spotify, videoId: 'matched'),
+      );
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.innerTube.requests.first.videoId, 'matched');
+      expect(h.handler.openedIds, ['sp:first', 'yt:next']);
+    });
+
     test('contextQueue play keeps explicit list without eager radio fetch', () async {
       final h = _makeHarness();
       final album = [
@@ -475,6 +517,23 @@ void main() {
       expect(h.innerTube.requests, hasLength(1));
       expect(s.currentIndex, 1);
       expect(s.currentTrack?.id, 'yt:r1');
+    });
+
+    test('two Next taps while waiting for radio select the second recommendation',
+        () async {
+      final h = _makeHarness();
+      final page = Completer<_RadioPage>();
+      h.innerTube.handler = (_) => page.future;
+      await h.controller.playTrack(_track('start', 'Start'));
+      final taps = [h.controller.skipToNext(), h.controller.skipToNext()];
+      expect(h.innerTube.requests, hasLength(1));
+      page.complete((
+        tracks: [for (var i = 1; i <= 6; i++) _track('t$i', 'Song $i')],
+        playlistId: 'radio',
+        continuation: null,
+      ));
+      await Future.wait(taps);
+      expect(h.handler.openedIds, ['start', 't2']);
     });
 
     test('drops stale radio response if user switches to another track mid-fetch',

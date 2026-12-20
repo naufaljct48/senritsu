@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'audio_range.dart';
 
 // Pure Dart (no Flutter) so `tool/probe_streams.dart` runs the exact selection
 // and probe code the app uses.
@@ -81,7 +82,7 @@ const int saverMinBitrateBps = 45000;
 /// Orders audio-only candidates. Muxed (audio + video) formats are never
 /// candidates: the app would download the video just to discard it.
 ///
-/// Normal: MP4/AAC first, then bitrate descending.
+/// Normal: prefer MP4/AAC, reserving one probe for another container.
 /// Saver: bitrate ascending from [saverMinBitrateBps] upward.
 List<T> orderAudioCandidates<T>({
   required Iterable<T> audioOnly,
@@ -103,7 +104,13 @@ List<T> orderAudioCandidates<T>({
         return bitrateOf(b).compareTo(bitrateOf(a));
       });
   }
-  return audio.take(maxAudio).toList();
+  final selected = audio.take(maxAudio).toList();
+  if (!lowQuality && isMp4 != null && maxAudio > 1 &&
+      audio.length > maxAudio && selected.every(isMp4)) {
+    final alternate = audio.skip(maxAudio).where((s) => !isMp4(s)).firstOrNull;
+    if (alternate != null) selected.last = alternate;
+  }
+  return selected;
 }
 
 /// [orderAudioCandidates] over a youtube_explode manifest. Dubbed/secondary
@@ -130,7 +137,7 @@ String? clientUserAgent(YoutubeApiClient client) =>
     (client.payload['context']?['client']?['userAgent'] as String?) ??
     client.headers['User-Agent']?.toString();
 
-/// Start + near-EOF range probe so 1-minute-capped streams are never accepted:
+/// Probe both the beginning and the end before accepting a candidate.
 /// - `2`: start (`0-1023`) AND deep offset (`EOF-2KB`, or 1.8MB when the
 ///   length is unknown) both return HTTP 200/206.
 /// - `1`: only the start answers (capped stream).
@@ -141,36 +148,74 @@ Future<int> probeStreamFullness(
   Map<String, String> headers, {
   int? knownLength,
 }) async {
-  final clen =
-      knownLength ?? int.tryParse(Uri.tryParse(url)?.queryParameters['clen'] ?? '');
-  final deepOffset = (clen != null && clen > 4096)
-      ? (clen - 2048).clamp(0, clen - 1024)
-      : 1800000;
-  final results = await Future.wait([
-    verifyRange(dio, url, headers, 'bytes=0-1023'),
-    verifyRange(dio, url, headers, 'bytes=$deepOffset-${deepOffset + 1023}'),
-  ]);
-  if (!results[0]) return 0;
-  return results[1] ? 2 : 1;
+  final length = knownLength != null && knownLength > 0
+      ? knownLength
+      : int.tryParse(Uri.tryParse(url)?.queryParameters['clen'] ?? '');
+  final first = _probeRange(dio, url, headers, 0);
+  // Keep the parallel fast path for manifests with a known size. Otherwise
+  // learn it from the first response so short songs do not hit a false 416.
+  final size = length != null && length > 0 ? length : await first;
+  if (size == null) return 0;
+  final offset = size > 4096 ? size - 2048 : 1800000;
+  final tail = await _probeRange(dio, url, headers, offset);
+  final head = await first;
+  if (head == null || (head > 0 && head != size)) return 0;
+  return tail != null && (tail == 0 || size == 0 || tail == size) ? 2 : 1;
 }
 
-Future<bool> verifyRange(
+/// Null for an invalid response, zero for a valid range of unknown total size.
+Future<int?> _probeRange(
   Dio dio,
   String url,
   Map<String, String> headers,
-  String range,
+  int offset,
 ) async {
   try {
-    final res = await dio.get<dynamic>(
+    final res = await dio.get<ResponseBody>(
       url,
       options: Options(
-        responseType: ResponseType.bytes,
+        responseType: ResponseType.stream,
         validateStatus: (_) => true,
-        headers: {'Range': range, ...headers},
+        headers: {...headers, 'Range': 'bytes=$offset-${offset + 1023}'},
       ),
     );
-    return res.statusCode == 200 || res.statusCode == 206;
+    final body = res.data;
+    if (body == null) return null;
+    if ((res.statusCode != 200 && res.statusCode != 206) ||
+        isErrorDocument(
+          res.headers.value('content-type'),
+          partial: res.statusCode == 206,
+        )) {
+      await body.stream.listen(null).cancel();
+      return null;
+    }
+    // Some origins ignore Range. Stop as soon as the declared length or
+    // actual byte count covers this offset, without buffering the song.
+    final stream = body.stream.timeout(const Duration(seconds: 12));
+    if (res.statusCode == 200) {
+      final length = int.tryParse(res.headers.value('content-length') ?? '');
+      var received = 0;
+      await for (final chunk in stream) {
+        if (chunk.isEmpty) continue;
+        if (length != null) return length > offset ? length : null;
+        received += chunk.length;
+        if (received > offset) return 0;
+      }
+      return null;
+    }
+    final segment = parseAudioRange(res.headers.value('content-range'));
+    if (segment == null || segment.start != offset || segment.end > offset + 1023) {
+      await body.stream.listen(null).cancel();
+      return null;
+    }
+    var bytes = 0;
+    await for (final chunk in stream) {
+      bytes += chunk.length;
+      if (bytes > 1024) return null;
+    }
+    if (bytes != segment.end - segment.start + 1) return null;
+    return segment.total ?? 0;
   } catch (_) {
-    return false;
+    return null;
   }
 }

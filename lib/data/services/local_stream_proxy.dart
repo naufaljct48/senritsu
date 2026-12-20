@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import '../../core/app_log.dart';
+import 'audio_range.dart';
 
 /// Why the proxy could not serve a track, as far as it knows.
 enum StreamFailure { expired, refused, noConnection, timedOut, fileMissing }
@@ -364,7 +365,7 @@ class LocalStreamProxy {
       lowQuality: lowQuality,
       upstreamUri: uri,
       headers: headers,
-      totalLength: clenParam,
+      totalLength: clenParam != null && clenParam > 0 ? clenParam : null,
       contentType: mimeParam,
     );
     _targets[key] = target;
@@ -428,7 +429,7 @@ class LocalStreamProxy {
       finalFile: permFile,
       upstreamUri: uri,
       headers: headers,
-      totalLength: clenParam,
+      totalLength: clenParam != null && clenParam > 0 ? clenParam : null,
       contentType: mimeParam,
     );
     await _runDownloadJob(job, enforceLru: false);
@@ -491,53 +492,51 @@ class LocalStreamProxy {
       final ranges = preferRanged
           ? const ['bytes=0-', null]
           : const [null, 'bytes=0-'];
-      final res = await _openUpstream(job, rangeHeader: ranges[0]) ??
+      var res = await _openUpstream(job, rangeHeader: ranges[0]) ??
           await _openUpstream(job, rangeHeader: ranges[1]);
 
-      if (res != null) {
-        final ct = res.headers.value(HttpHeaders.contentTypeHeader);
-        if (ct != null && ct.isNotEmpty) job.contentType = ct;
-        if (res.contentLength > 0) {
-          job.totalLength = res.contentLength;
+      const chunkStep = 512 * 1024;
+      while (true) {
+        final cursor = job.bytesWritten;
+        if (res == null) {
+          final last = (job.totalLength ?? (cursor + chunkStep)) - 1;
+          final targetEnd = (cursor + chunkStep - 1).clamp(cursor, last);
+          res = await _openUpstream(job, rangeHeader: 'bytes=$cursor-$targetEnd');
+          if (res == null) {
+            _markFailed(job);
+            break;
+          }
         }
+        final ct = res.headers.value(HttpHeaders.contentTypeHeader);
+        final partial = res.statusCode == HttpStatus.partialContent;
+        final segment = parseAudioRange(
+          res.headers.value(HttpHeaders.contentRangeHeader),
+        );
+        final total = partial ? segment?.total : res.contentLength;
+        // Never append a repeated prefix or mistake a segment for a full song.
+        if (isErrorDocument(ct, partial: partial) ||
+            (partial ? segment?.start != cursor : cursor != 0) ||
+            (total != null && total > 0 && job.totalLength != null &&
+                total != job.totalLength)) {
+          await res.listen(null).cancel();
+          job.failure = StreamFailure.refused;
+          _markFailed(job);
+          break;
+        }
+        if (ct != null && ct.isNotEmpty) job.contentType = ct;
+        if (total != null && total > 0) job.totalLength = total;
         await for (final chunk in res.timeout(_idleTimeout)) {
           await raf.writeFrom(chunk);
           job.bytesWritten += chunk.length;
           job.notify();
         }
-      } else {
-        logEvent('proxy', 'job chunked-fallback vid=${job.videoId}');
-        final endByte = (job.totalLength != null && job.totalLength! > 0)
-            ? job.totalLength! - 1
-            : null;
-        const chunkStep = 512 * 1024;
-        int cursor = 0;
-        while (true) {
-          final targetEnd = endByte != null
-              ? (cursor + chunkStep - 1).clamp(cursor, endByte)
-              : (cursor + chunkStep - 1);
-          final chunkRes = await _openUpstream(
-            job,
-            rangeHeader: 'bytes=$cursor-$targetEnd',
-          );
-          if (chunkRes == null) {
-            _markFailed(job);
-            break;
-          }
-          final ct = chunkRes.headers.value(HttpHeaders.contentTypeHeader);
-          if (ct != null && ct.isNotEmpty) job.contentType = ct;
-          int got = 0;
-          await for (final chunk in chunkRes.timeout(_idleTimeout)) {
-            await raf.writeFrom(chunk);
-            job.bytesWritten += chunk.length;
-            got += chunk.length;
-            job.notify();
-          }
-          if (got == 0) break;
-          cursor += got;
-          if (endByte != null && cursor > endByte) break;
-          if (endByte == null && got < chunkStep) break;
+        if (!partial) break;
+        if (job.totalLength == null || job.bytesWritten != segment!.end + 1) {
+          _markFailed(job);
+          break;
         }
+        if (job.bytesWritten >= job.totalLength!) break;
+        res = null;
       }
 
       await raf.flush();
@@ -619,12 +618,13 @@ class LocalStreamProxy {
     required int? expectedLength,
     required bool hadError,
   }) {
-    if (hadError || bytesWritten < 32768) return false;
+    // Use the same lower bound as the cache reader. Short audio can be
+    // complete too, but require an exact length below the heuristic cutoff.
+    if (hadError || bytesWritten <= 4096) return false;
     if (expectedLength != null && expectedLength > 0) {
-      // Allow tiny rounding variance, reject anything < 98% of expected Content-Length
-      return bytesWritten >= (expectedLength * 0.98).floor();
+      return bytesWritten == expectedLength;
     }
-    return true;
+    return bytesWritten >= 32768;
   }
 
   void _markFailed(_DownloadJob job) {

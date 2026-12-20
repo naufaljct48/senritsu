@@ -560,8 +560,15 @@ class InnerTubeService {
     final tracks = <Track>[];
     for (final item in contents) {
       if (item is! Map<String, dynamic>) continue;
-      final renderer = item['playlistPanelVideoRenderer'] as Map<String, dynamic>?;
-      if (renderer == null) continue;
+      // Song/video pairs wrap the primary song and a separate video counterpart.
+      final wrapper = item['playlistPanelVideoWrapperRenderer'];
+      final primary = wrapper is Map ? wrapper['primaryRenderer'] : item;
+      if (primary is! Map) continue;
+      final renderer = primary['playlistPanelVideoRenderer'];
+      if (renderer is! Map<String, dynamic> ||
+          renderer.containsKey('unplayableText')) {
+        continue;
+      }
       final id = renderer['videoId'] as String?;
       if (id == null || id.isEmpty || id == excludeVideoId) continue;
 
@@ -725,7 +732,10 @@ class InnerTubeService {
           )
           .catchError((Object _) {}),
     );
-    if (!forceRefresh) {
+    if (forceRefresh) {
+      // A failed refresh must not leave the rejected URL available to Play.
+      _streamCache.remove(key);
+    } else {
       final cached = _streamCache[key];
       if (cached != null && cached.isValid) {
         logEvent(
@@ -929,10 +939,11 @@ class InnerTubeService {
               if (url == null || url.isEmpty) continue;
               final candidate =
                   ResolvedAudioStream(url: url, lowQuality: lowQuality);
-              if (await _verifyStreamReachable(candidate)) {
+              final length = int.tryParse(item['contentLength']?.toString() ?? '');
+              if (await _probeStreamFullness(candidate, knownLength: length) == 2) {
                 final itag = item['itag'] ?? '-';
                 final bitrate = ((item['bitrate'] as num?) ?? 0).toInt();
-                final size = ((item['contentLength'] as num?) ?? -1).toInt();
+                final size = length ?? -1;
                 logEvent(
                   'resolve',
                   'tier=piped($host) vid=$videoId ok '
@@ -991,9 +1002,6 @@ class InnerTubeService {
         stream.headers,
         knownLength: knownLength,
       );
-
-  Future<bool> _verifyStreamReachable(ResolvedAudioStream stream) =>
-      verifyRange(_dio, stream.url, stream.headers, 'bytes=0-1023');
 
   /// Pre-warms the stream URL cache for seamless iOS background transitions.
   /// Stays cheap: skips IDs that failed in the last 10 minutes and never

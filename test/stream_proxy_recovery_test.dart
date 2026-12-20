@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:senritsu/data/services/stream_selection.dart';
 import 'package:senritsu/data/services/local_stream_proxy.dart';
 import 'package:senritsu/state/player_controller.dart';
 
@@ -102,6 +104,86 @@ void main() {
       expect(body, audio);
       expect(proxy.failureFor('vid1'), isNull);
       expect(failed, isEmpty);
+    });
+
+    test('short audio needs an exact known size before it can enter the cache', () {
+      bool complete(int bytes, int? total) => LocalStreamProxy.isDownloadComplete(
+        bytesWritten: bytes,
+        expectedLength: total,
+        hadError: false,
+      );
+      expect(complete(32111, 32111), isTrue);
+      expect(complete(32110, 32111), isFalse);
+      expect(complete(32111, null), isFalse);
+      expect(complete(4096, 4096), isFalse);
+    });
+
+    test('a short 206 is followed from the exact next byte before caching', () async {
+      upstreamHandler = (r) async {
+        if (upstreamRanges.length > 1) {
+          await serveRanged(r);
+          return;
+        }
+        r.response.statusCode = HttpStatus.partialContent;
+        r.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes 0-65535/${audio.length}',
+        );
+        r.response.contentLength = 65536;
+        r.response.add(audio.sublist(0, 65536));
+        await r.response.close();
+      };
+      final url = await proxy.registerTrack(
+        videoId: 'short',
+        upstreamUrl: upstreamUrl(),
+      );
+      expect((await get(url)).$2, audio);
+      expect(upstreamRanges, ['bytes=0-', 'bytes=65536-${audio.length - 1}']);
+      expect((await get(url)).$2, audio);
+    });
+
+    test('repeated first segment cannot corrupt an offline download', () async {
+      upstreamHandler = (r) async {
+        r.response.statusCode = HttpStatus.partialContent;
+        r.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes 0-65535/${audio.length}',
+        );
+        r.response.contentLength = 65536;
+        r.response.add(audio.sublist(0, 65536));
+        await r.response.close();
+      };
+      final saved = await proxy.downloadOffline(
+        videoId: 'repeated',
+        upstreamUrl: upstreamUrl(),
+      );
+      expect(saved, isFalse);
+      expect(upstreamRanges, hasLength(2));
+      expect(await proxy.isCached('repeated'), isFalse);
+    });
+
+    test('probe learns short track length from Content-Range without clen', () async {
+      upstreamHandler = serveRanged;
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
+      final result = await probeStreamFullness(
+        dio,
+        upstreamUrl().split('?').first,
+        const {},
+      );
+      expect(result, 2);
+      expect(upstreamRanges, ['bytes=0-1023', 'bytes=202752-203775']);
+    });
+
+    test('an HTML error page with HTTP 200 cannot pass as audio', () async {
+      upstreamHandler = (r) {
+        r.response.headers.contentType = ContentType.html;
+        r.response.write('<html>Unavailable</html>');
+        return r.response.close();
+      };
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
+      expect(await probeStreamFullness(dio, upstreamUrl(), const {}), 0);
     });
 
     test('a download still in progress is served in full', () async {

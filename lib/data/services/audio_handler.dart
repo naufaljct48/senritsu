@@ -19,7 +19,8 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
 
   Future<void> Function()? onSkipNext;
   Future<void> Function()? onSkipPrevious;
-  /// Called by [play] when no track has been opened in mpv yet.
+  /// Set while the selected track still needs to be opened. The engine
+  /// may still hold the previous song after a failed or pending selection.
   Future<void> Function()? onPlayIdle;
   void Function()? onTrackCompleted;
 
@@ -34,6 +35,9 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   String? _openVideoId;
 
   bool _wasPlayingBeforeInterruption = false;
+  // mpv reports playing=false on failure as well as on an actual pause.
+  bool _playRequested = false;
+  bool get playRequested => _playRequested;
   bool? _lastBuffering;
   Duration? _previousDuration;
   int _openSeq = 0;
@@ -80,6 +84,9 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
         // "Failed to open".
         await platform.setProperty('network-timeout', '60');
         await platform.setProperty('cache', 'yes');
+        // The loopback proxy already caches to disk. Keep mpv's read-ahead
+        // in memory so it doesn't need a second writable cache directory.
+        await platform.setProperty('cache-on-disk', 'no');
         await platform.setProperty('demuxer-max-bytes', '16M');
         await platform.setProperty('demuxer-readahead-secs', '10');
         await platform.setProperty('force-seekable', 'yes');
@@ -96,7 +103,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
 
       session.becomingNoisyEventStream.listen((_) {
         logEvent('audio', 'becomingNoisy action=pause');
-        player.pause();
+        pause();
       });
 
       session.interruptionEventStream.listen((event) {
@@ -110,7 +117,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
             player.setVolume(28);
           } else {
             _wasPlayingBeforeInterruption = player.state.playing;
-            player.pause();
+            pause();
           }
         } else {
           logEvent(
@@ -305,6 +312,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
             : null;
     _positionOverride = startAt;
     _openVideoId = nextVideoId;
+    _playRequested = play;
     logEvent(
       'audio',
       'open vid=$_openVideoId ${describeLoopbackUrl(url)} '
@@ -354,16 +362,19 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   @override
   Future<void> play() async {
     logEvent('audio', 'cmd play vid=${_openVideoId ?? 'idle'}');
-    if (_openVideoId == null && onPlayIdle != null) {
-      await onPlayIdle!();
+    final pending = onPlayIdle;
+    if (pending != null) {
+      await pending();
       return;
     }
+    _playRequested = true;
     await _ensureProxy();
-    await player.play();
+    if (_playRequested && onPlayIdle == null) await player.play();
   }
 
   @override
   Future<void> pause() {
+    _playRequested = false;
     logEvent('audio', 'cmd pause vid=${_openVideoId ?? 'none'}');
     return player.pause();
   }
@@ -408,6 +419,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   Future<void> stop() async {
     logEvent('audio', 'cmd stop vid=${_openVideoId ?? 'none'}');
     _openVideoId = null;
+    _playRequested = false;
     _previousDuration = null;
     _openSeq++;
     await player.stop();

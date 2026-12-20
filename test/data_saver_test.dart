@@ -64,8 +64,10 @@ void main() {
           lowQuality: lowQuality,
         ).map((f) => f.$1).toList();
 
-    test('normal: MP4 first, bitrate descending', () {
-      expect(order(false), [140, 139, 599]);
+    test('normal: reserve a probe for the best alternate container', () {
+      expect(order(false), [140, 139, 251]);
+      expect(order(false, a: const [(140, 131000, true), (139, 50000, true)]),
+          [140, 139]);
     });
 
     test('saver: ascending from the 45 kbps floor', () {

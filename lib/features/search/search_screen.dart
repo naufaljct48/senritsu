@@ -40,6 +40,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   SpotifyUrlInfo? _detectedSpotifyLink;
   // The query the visible results came from; null for Spotify link results.
   String? _resultsQuery;
+  bool _showingPlaylist = false;
 
   @override
   void initState() {
@@ -118,6 +119,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         setState(() {
           _results = merged;
           _resultsQuery = query;
+          _showingPlaylist = false;
           _isLoading = false;
           if (merged.isEmpty && _statusMessage == null) {
             _statusMessage = 'No results for "$query".';
@@ -138,7 +140,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     setState(() {
       _isLoading = true;
       _statusMessage = null;
-      _resultsQuery = null;
     });
     final spotify = ref.read(spotifyServiceProvider);
     final spDc = ref.read(libraryControllerProvider).spotifySpDc;
@@ -150,6 +151,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           setState(() {
             _isLoading = false;
             _results = track != null ? [track] : [];
+            _resultsQuery = null;
+            _showingPlaylist = false;
             if (track == null) {
               _statusMessage = "Couldn't read that Spotify track link.";
             }
@@ -162,9 +165,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             await ref
                 .read(libraryControllerProvider.notifier)
                 .saveImportedPlaylist(playlist);
+            if (!mounted) return;
             setState(() {
               _isLoading = false;
               _results = playlist.tracks;
+              _resultsQuery = null;
+              _showingPlaylist = true;
               _statusMessage =
                   'Imported "${playlist.name}" (${playlist.tracks.length} tracks) to Library.';
             });
@@ -488,7 +494,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                 onTap: () {
                                   ref
                                       .read(playerControllerProvider.notifier)
-                                      .playTrack(track);
+                                      .playTrack(
+                                        track,
+                                        contextQueue:
+                                            _showingPlaylist ? _results : null,
+                                      );
                                   unawaited(
                                     ref
                                         .read(
