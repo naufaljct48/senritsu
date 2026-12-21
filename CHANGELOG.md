@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/naufaljct48/senritsu/compare/v0.1.3...v0.1.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* keep serving a growing download when it finishes mid-response ([38a104a](https://github.com/naufaljct48/senritsu/commit/38a104a37341cd8927b0d708965f19be813c6b12))
+* verify full audio streams and keep playback state in sync ([cb79d3a](https://github.com/naufaljct48/senritsu/commit/cb79d3a61b978f9988b7fde913b21655bee0eabb))
+
 ## [0.1.3](https://github.com/naufaljct48/senritsu/compare/v0.1.2...v0.1.3) (2026-12-14)
 
 
