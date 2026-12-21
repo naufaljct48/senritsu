@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show min;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import '../../core/app_log.dart';
@@ -97,6 +98,7 @@ class LocalStreamProxy {
     ..connectionTimeout = const Duration(seconds: 12);
   final Duration _idleTimeout;
   static const _selfCheckTimeout = Duration(seconds: 1);
+  static const _serveChunk = 256 * 1024;
   final Map<String, _ProxiedTarget> _targets = {};
   final Map<String, _DownloadJob> _activeDownloads = {};
   final Map<String, StreamFailure> _failures = {};
@@ -932,15 +934,30 @@ class LocalStreamProxy {
           final readEndExclusive = end >= 0
               ? (available < end + 1 ? available : end + 1)
               : available;
-          // addStream pauses the file read while the socket is busy, so a fast
-          // download never queues the rest of the track in memory.
-          await req.response.addStream(
-            file.openRead(cursor, readEndExclusive).map((chunk) {
+          final RandomAccessFile src;
+          try {
+            src = await file.open();
+          } on FileSystemException {
+            // The job renamed the part file to the final file after we picked
+            // it; pick again rather than cut the response short.
+            continue;
+          }
+          try {
+            await src.setPosition(cursor);
+            while (cursor < readEndExclusive) {
+              final chunk = await src.read(
+                min(_serveChunk, readEndExclusive - cursor),
+              );
+              if (chunk.isEmpty) break;
+              req.response.add(chunk);
               cursor += chunk.length;
-              return chunk;
-            }),
-          );
-          await req.response.flush();
+              // Wait for the socket, so a fast download never queues the
+              // rest of the track in memory.
+              await req.response.flush();
+            }
+          } finally {
+            await src.close();
+          }
           continue;
         }
 
@@ -954,7 +971,14 @@ class LocalStreamProxy {
           onRequestFailed?.call(job.videoId);
           break;
         }
-        if (job.isCompleted) break;
+        if (job.isCompleted) {
+          // Completion may have renamed the part file between our pick and
+          // its length check; the rest is in the final file.
+          if (identical(file, job.partFile) && await job.finalFile.exists()) {
+            continue;
+          }
+          break;
+        }
 
         try {
           await job.onProgress.first.timeout(const Duration(milliseconds: 200));
