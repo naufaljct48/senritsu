@@ -446,6 +446,55 @@ Future<int> probeStreamFullness(
   return tail != null && (tail == 0 || size == 0 || tail == size) ? 2 : 1;
 }
 
+/// Checks a progressive stream in one Range request at 90% of the size
+/// estimated from [bitrate] (bps) and [approxDurationMs], falling back to
+/// [probeStreamFullness] when either number is missing or the server replies 416.
+Future<({int reach, int? size})> probeEstimatedStreamFullness(
+  Dio dio,
+  String url,
+  Map<String, String> headers, {
+  int? bitrate,
+  int? approxDurationMs,
+  bool Function()? shouldStop,
+  bool rethrowNetworkErrors = false,
+}) async {
+  if (bitrate != null &&
+      bitrate > 0 &&
+      approxDurationMs != null &&
+      approxDurationMs > 0) {
+    final estimated = (bitrate * approxDurationMs) ~/ 8000;
+    final offset = (estimated * 9) ~/ 10;
+    if (offset > 0) {
+      int? status;
+      final total = await _probeRange(
+        dio,
+        url,
+        headers,
+        offset,
+        rethrowNetworkErrors: rethrowNetworkErrors,
+        onStatus: (code) => status = code,
+      );
+      if (total != null) {
+        return (reach: 2, size: total > 0 ? total : null);
+      }
+      if (status != 416) {
+        return (reach: 0, size: null);
+      }
+      if (shouldStop?.call() ?? false) {
+        return (reach: 0, size: null);
+      }
+    }
+  }
+  final reach = await probeStreamFullness(
+    dio,
+    url,
+    headers,
+    shouldStop: shouldStop,
+    rethrowNetworkErrors: rethrowNetworkErrors,
+  );
+  return (reach: reach, size: null);
+}
+
 /// Null for an invalid response, zero for a valid range of unknown total size.
 Future<int?> _probeRange(
   Dio dio,
@@ -453,6 +502,7 @@ Future<int?> _probeRange(
   Map<String, String> headers,
   int offset, {
   bool rethrowNetworkErrors = false,
+  void Function(int? statusCode)? onStatus,
 }) async {
   try {
     final res = await dio.get<ResponseBody>(
@@ -463,6 +513,7 @@ Future<int?> _probeRange(
         headers: {...headers, 'Range': 'bytes=$offset-${offset + 1023}'},
       ),
     );
+    onStatus?.call(res.statusCode);
     final body = res.data;
     if (body == null) return null;
     if ((res.statusCode != 200 && res.statusCode != 206) ||

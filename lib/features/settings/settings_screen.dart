@@ -532,7 +532,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       color: c.accentPrimary,
                     ),
                     title: 'Video Fallback',
-                    subtitle: 'Use muxed file when audio-only fails',
+                    subtitle: 'If audio-only fails, ~1 MB/min',
                     trailing: Switch.adaptive(
                       value: theme.allowVideoFallback,
                       activeTrackColor:

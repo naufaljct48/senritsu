@@ -145,12 +145,12 @@ Keep `release.jks` and its passwords somewhere safe outside the repo.
 Senritsu has no server of its own. Everything runs on the device.
 
 - **Audio engine:** [`media_kit`](https://pub.dev/packages/media_kit) (libmpv), with [`audio_service`](https://pub.dev/packages/audio_service) and `audio_session` for background audio and system controls.
-- **Finding a stream:** the app asks YouTube for an audio-only stream via the InnerTube `VISIONOS` client, preferring IPv6 over IPv4, renewing connections when an address is turned away, and rotating anonymous visitor ids when a stream is cut off (keeping the last working id) within a 15-second limit. Optional fallbacks are `youtube_explode_dart` ANDROID (only when Video Fallback is enabled in Settings) and any Piped instances the user adds in Settings. A stream is used only if it can be read to the end.
+- **Finding a stream:** the app asks YouTube for an audio-only stream via the InnerTube `VISIONOS` client, preferring IPv6 over IPv4, renewing connections when an address is turned away, and rotating anonymous visitor ids when a stream is cut off (keeping the last working id) within a 15-second limit. When Video Fallback is enabled in Settings, iOS and macOS also ask YouTube Music's `WEB_REMIX` client for a progressive `itag` 18 file (solving its player script on-device with JavaScriptCore), while platforms without the web player fall back to `youtube_explode_dart` ANDROID, followed by any Piped instances the user adds in Settings. A stream is used only if it can be read to the end.
 - **Local proxy:** audio is downloaded once into a cache file and served to the player from `127.0.0.1`. That file is what makes seeking instant and replays free.
 - **Spotify:** metadata, playlists and search come from the Spotify web player session. No audio is taken from Spotify.
 - **Visuals:** a GLSL fragment shader (`shaders/fluid_mesh.frag`) on Flutter's Impeller renderer.
 
-YouTube changes its clients from time to time. When playback stops working, the client definitions in `lib/data/services/stream_selection.dart` are the first place to look.
+YouTube changes its clients from time to time. When playback stops working, the client definitions in `lib/data/services/stream_selection.dart` are the first place to look. The on-device web player solver files live in `assets/js/ejs/` and are updated by replacing them with the newest `yt-dlp/ejs` release.
 
 ## Contributing
 
@@ -171,4 +171,5 @@ The Japanese readings file `assets/dict/ja_readings.tsv.gz` is not covered by it
 - [LRCLIB](https://lrclib.net) for synced lyrics.
 - [media_kit](https://github.com/media-kit/media-kit), [audio_service](https://github.com/ryanheise/audio_service) and [youtube_explode_dart](https://github.com/Hexer10/youtube_explode_dart).
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Musify](https://github.com/gokadzev/Musify), whose work on YouTube client handling informed the stream resolver.
+- [yt-dlp/ejs](https://github.com/yt-dlp/ejs) (Unlicense; bundles [meriyah](https://github.com/meriyah/meriyah) under ISC and [astring](https://github.com/davidbonnet/astring) under MIT) for solving YouTube player script challenges on-device.
 - Japanese readings in `assets/dict/ja_readings.tsv.gz` are derived from [JMdict](https://www.edrdg.org/jmdict/j_jmdict.html) and [KANJIDIC2](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project), property of the [Electronic Dictionary Research and Development Group](https://www.edrdg.org) and used under its [licence](https://www.edrdg.org/edrdg/licence.html).

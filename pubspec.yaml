@@ -52,6 +52,7 @@ dependencies:
   flutter_inappwebview: ^6.1.5
   lpinyin: ^2.0.3
   crypto: ^3.0.8
+  ffi: ^2.2.0
   flutter_svg: ^2.5.1
 
 dev_dependencies:
@@ -78,6 +79,7 @@ flutter:
     - assets/icons/spotify.svg
     - assets/icons/youtube_music.svg
     - assets/dict/ja_readings.tsv.gz
+    - assets/js/ejs/
   shaders:
     - shaders/fluid_mesh.frag
 

@@ -5,7 +5,7 @@
 Senritsu asks YouTube for an audio-only stream (rotating anonymous visitor ids if refused) and only uses a stream that can be read to the end. YouTube changes its clients from time to time, and that can break playback until the app catches up.
 
 - Update to the [latest release](https://github.com/naufaljct48/senritsu/releases/latest) first. Fixes for this usually ship there.
-- **Settings → Playback → Video Fallback** lets the app use the muxed video file when audio-only fails. It uses more data, because the video is downloaded too.
+- **Settings → Playback → Video Fallback** lets the app use the video file when audio-only fails. On iOS and macOS it uses the on-device web player (which helps when YouTube refuses the network's address); on other platforms it uses the ANDROID fallback instead. Measured on nine songs, the video file uses about 0.5 to 1.4 MB per minute, and music videos with moving pictures use more.
 - **Settings → More → Advanced** lets you add Piped fallback instances (empty by default).
 
 If it still won't play, [report a bug](#report-a-bug) with the diagnostic log.

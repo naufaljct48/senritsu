@@ -13,6 +13,7 @@ import 'local_stream_proxy.dart';
 import 'network_type.dart';
 import 'player_route.dart';
 import 'stream_selection.dart';
+import 'web_player.dart';
 
 class HomeShelf {
   final String title;
@@ -48,10 +49,14 @@ class ResolvedAudioStream {
   /// Resolved under data saver (lowest-bitrate-first selection).
   final bool lowQuality;
 
+  /// True when the stream is a video file (web player or muxed fallback).
+  final bool isVideo;
+
   const ResolvedAudioStream({
     required this.url,
     this.headers = const {},
     this.lowQuality = false,
+    this.isVideo = false,
   });
 }
 
@@ -64,8 +69,23 @@ class _CachedStream {
 
 class _LookupRunState {
   bool expired = false;
+  bool finished = false;
   bool sawRefusal = false;
   StreamFailure? primaryFailure;
+  final Completer<void> _stopped = Completer<void>();
+
+  bool get stopped => expired || finished;
+  Future<void> get stoppedFuture => _stopped.future;
+
+  void markExpired() {
+    expired = true;
+    if (!_stopped.isCompleted) _stopped.complete();
+  }
+
+  void markFinished() {
+    finished = true;
+    if (!_stopped.isCompleted) _stopped.complete();
+  }
 }
 
 /// Pure-client YouTube Music InnerTube & Audio Stream Resolver.
@@ -74,8 +94,9 @@ class _LookupRunState {
 /// - YT Music `WEB_REMIX` Songs search (with `youtube_explode_dart` fallback)
 /// - YT Music `next` Up-Next / Radio recommendations
 /// - Audio stream resolver (`VISIONOS` over IPv6-first / IPv4 routes with
-///   connection renewal and visitor-id rotation -> optional `youtube_explode_dart`
-///   when Video Fallback is on -> user-configured Piped)
+///   connection renewal and visitor-id rotation -> optional on-device
+///   `WEB_REMIX` web player, or `youtube_explode_dart` ANDROID where there is
+///   no web player, when Video Fallback is on -> user-configured Piped)
 /// - 4-hour in-memory URL cache so pre-resolved background transitions are instant
 class InnerTubeService {
   static const int maxVisionOsQuestionsPlay = 12;
@@ -85,6 +106,7 @@ class InnerTubeService {
   final YoutubeExplode _yt;
   final List<PlayerRoute> _playerRoutes;
   final bool _ownsPlayerRoutes;
+  final WebPlayer? _webPlayer;
   final Future<String?> Function()? _loadPlayerVisitor;
   final Future<void> Function(String? visitorData)? _savePlayerVisitor;
   final Duration _lookupLimit;
@@ -98,8 +120,26 @@ class InnerTubeService {
   static const _failureMemory = Duration(minutes: 10);
 
   /// User setting. When true, a track with no working VISIONOS audio-only
-  /// stream may fall back to youtube_explode ANDROID (audio-only or muxed).
-  bool allowVideoFallback = false;
+  /// stream may fall back to the on-device `WEB_REMIX` web player (`itag` 18),
+  /// or to `youtube_explode` ANDROID when no web player is wired up.
+  bool _allowVideoFallback = false;
+  bool get allowVideoFallback => _allowVideoFallback;
+  set allowVideoFallback(bool value) {
+    final turnedOn = value && !_allowVideoFallback;
+    final turnedOff = !value && _allowVideoFallback;
+    _allowVideoFallback = value;
+    if (turnedOn && _webPlayer != null) {
+      unawaited(_webPlayer.warmUp());
+    } else if (turnedOff) {
+      _streamCache.removeWhere((_, entry) => entry.stream.isVideo);
+    }
+  }
+
+  /// True when an on-device [WebPlayer] fallback is wired up.
+  bool get canUseWebPlayer => _webPlayer != null;
+
+  DateTime? _lastWebPlayerSuccessAt;
+  static const Duration _recentWebPlayerWindow = Duration(minutes: 10);
   String? _visitorData;
   /// Anonymous visitor id for the VISIONOS player request; kept apart from
   /// [_visitorData], which may belong to the signed-in YT Music session.
@@ -189,6 +229,7 @@ class InnerTubeService {
     Dio? dio,
     YoutubeExplode? yt,
     List<PlayerRoute>? playerRoutes,
+    this._webPlayer,
     this._loadPlayerVisitor,
     this._savePlayerVisitor,
     this._lookupLimit = const Duration(seconds: 15),
@@ -725,14 +766,17 @@ class InnerTubeService {
 
   /// Resolves a full-length playable audio stream with 4-hour caching.
   ///
-  /// Audio-only by default: unless [allowVideoFallback] is on, `youtube_explode`
-  /// ANDROID (and muxed video streams) are not used. Each candidate must pass
-  /// the start + near-EOF probe so capped streams are never accepted.
+  /// Audio-only by default: unless [allowVideoFallback] is on, video files
+  /// (the web player and `youtube_explode` ANDROID) are not used. Each
+  /// candidate must pass the start + near-EOF probe so capped streams are
+  /// never accepted.
   /// [lowQuality] (data saver) orders candidates by bitrate ascending from
   /// ~45 kbps instead of best-first.
   /// 1. InnerTube VISIONOS (IPv6-first / IPv4 routes, renewing refused
   ///    connections and rotating visitor ids when an id is cut off).
-  /// 2. youtube_explode ANDROID (only when [allowVideoFallback] is on).
+  /// 2. Alongside VISIONOS when [allowVideoFallback] is on and a web player is
+  ///    wired up: on-device `WEB_REMIX` (`itag` 18). Where there is no web
+  ///    player, `youtube_explode` ANDROID runs after VISIONOS instead.
   /// 3. User-configured Piped instances (empty by default).
   ///
   /// Ignores the failure memory: a play-time request always runs the chain
@@ -798,57 +842,83 @@ class InnerTubeService {
     Timer? timer;
 
     void finish(ResolvedAudioStream? stream, StreamFailure? failure) {
+      var effective = stream;
+      var keptCachedAudio = false;
+      if (effective != null && effective.isVideo) {
+        final existing = _streamCache[key];
+        if (existing != null && existing.isValid && !existing.stream.isVideo) {
+          effective = existing.stream;
+          keptCachedAudio = true;
+        }
+      }
+      if (completer.isCompleted) {
+        if (effective != null && !run.finished) {
+          run.markFinished();
+          _failedAt.remove(videoId);
+          _lookupFailures.remove(videoId);
+          if (!keptCachedAudio) {
+            _streamCache[key] = _CachedStream(
+              effective,
+              DateTime.now().add(const Duration(hours: 4)),
+            );
+          }
+        }
+        return;
+      }
+      if (effective != null || !run.expired) {
+        run.markFinished();
+      }
       timer?.cancel();
       timer = null;
       final now = DateTime.now();
-      if (stream != null) {
+      if (effective != null) {
         _failedAt.remove(videoId);
         _lookupFailures.remove(videoId);
-        _streamCache[key] = _CachedStream(
-          stream,
-          now.add(const Duration(hours: 4)),
-        );
+        if (!keptCachedAudio) {
+          _streamCache[key] = _CachedStream(
+            effective,
+            now.add(const Duration(hours: 4)),
+          );
+        }
       }
-      if (!completer.isCompleted) {
-        var result = stream;
-        var fromCache = false;
-        if (result == null) {
-          final cached = _streamCache[key];
-          if (cached != null && cached.isValid) {
-            result = cached.stream;
-            fromCache = true;
-            _failedAt.remove(videoId);
-            _lookupFailures.remove(videoId);
+      var result = effective;
+      var fromCache = false;
+      if (result == null) {
+        final cached = _streamCache[key];
+        if (cached != null && cached.isValid) {
+          result = cached.stream;
+          fromCache = true;
+          _failedAt.remove(videoId);
+          _lookupFailures.remove(videoId);
+        } else {
+          // Only skip preResolve for 10 min on song-level / unknown failures.
+          if (failure == null || failure == StreamFailure.unavailable) {
+            _failedAt
+              ..removeWhere((_, t) => now.difference(t) > _failureMemory)
+              ..[videoId] = now;
           } else {
-            // Only skip preResolve for 10 min on song-level / unknown failures.
-            if (failure == null || failure == StreamFailure.unavailable) {
-              _failedAt
-                ..removeWhere((_, t) => now.difference(t) > _failureMemory)
-                ..[videoId] = now;
-            } else {
-              _failedAt.remove(videoId);
-            }
-            if (failure != null) {
-              _lookupFailures[videoId] = failure;
-            } else {
-              _lookupFailures.remove(videoId);
-            }
+            _failedAt.remove(videoId);
+          }
+          if (failure != null) {
+            _lookupFailures[videoId] = failure;
+          } else {
+            _lookupFailures.remove(videoId);
           }
         }
-        logEvent(
-          'resolve',
-          'done vid=$videoId quality=$quality mode=$mode '
-              'ok=${result != null}'
-              '${fromCache ? ' fromCache=true' : ''}'
-              '${result == null && failure != null ? ' reason=${failure.name}' : ''} '
-              'ms=${sw.elapsedMilliseconds}',
-        );
-        completer.complete(result);
       }
+      logEvent(
+        'resolve',
+        'done vid=$videoId quality=$quality mode=$mode '
+            'ok=${result != null}'
+            '${fromCache ? ' fromCache=true' : ''}'
+            '${result == null && failure != null ? ' reason=${failure.name}' : ''} '
+            'ms=${sw.elapsedMilliseconds}',
+      );
+      completer.complete(result);
     }
 
     timer = Timer(_lookupLimit, () {
-      run.expired = true;
+      run.markExpired();
       final failure = run.primaryFailure ??
           (run.sawRefusal ? StreamFailure.refused : StreamFailure.timedOut);
       finish(null, failure);
@@ -864,6 +934,7 @@ class InnerTubeService {
         maxQuestions: mode == 'play'
             ? maxVisionOsQuestionsPlay
             : maxVisionOsQuestionsPreResolve,
+        onEarlyWin: (stream) => finish(stream, null),
       ).then(
         (result) => finish(result.stream, result.failure),
         onError: (Object _) => finish(
@@ -885,11 +956,118 @@ class InnerTubeService {
     required _LookupRunState run,
     required Stopwatch elapsed,
     required int maxQuestions,
+    required void Function(ResolvedAudioStream stream) onEarlyWin,
   }) async {
-    final hasOptionalSources = allowVideoFallback || pipedInstances.isNotEmpty;
+    final hasOptionalSources =
+        (_allowVideoFallback && _webPlayer == null) || pipedInstances.isNotEmpty;
     final rotationBudget = hasOptionalSources
         ? Duration(microseconds: _lookupLimit.inMicroseconds ~/ 2)
         : null;
+
+    Future<ResolvedAudioStream?>? webStepFuture;
+    var webStepStarted = false;
+    var webWarmedUp = false;
+    var webWorkingOnSong = false;
+    Completer<void>? webPaceWake;
+
+    void setWebWorking(bool working) {
+      webWorkingOnSong = working;
+      if (!working) {
+        webPaceWake?.complete();
+        webPaceWake = null;
+      }
+    }
+
+    Future<void> waitWhileWebWorking(Duration? lastQuestionEndedAt) async {
+      if (!webWorkingOnSong || run.stopped || lastQuestionEndedAt == null) {
+        return;
+      }
+      final remaining =
+          const Duration(seconds: 1) - (elapsed.elapsed - lastQuestionEndedAt);
+      if (remaining <= Duration.zero) return;
+      final wake = webPaceWake ??= Completer<void>();
+      await Future.any([
+        Future<void>.delayed(remaining),
+        wake.future,
+        run.stoppedFuture,
+      ]);
+    }
+
+    void warmWebOnce() {
+      if (!webWarmedUp && _allowVideoFallback && _webPlayer != null) {
+        webWarmedUp = true;
+        unawaited(_webPlayer.warmUp());
+      }
+    }
+
+    Future<ResolvedAudioStream?> runWebStep(Completer<void> pauseDone) async {
+      final wp = _webPlayer!;
+      void releasePause() {
+        if (!pauseDone.isCompleted) pauseDone.complete();
+      }
+
+      try {
+        warmWebOnce();
+        for (var attempt = 0; attempt < 2; attempt++) {
+          if (run.stopped || !_allowVideoFallback) return null;
+          if (!wp.isReady) {
+            releasePause();
+            final ready = await wp.whenReady();
+            if (!ready || run.stopped || !_allowVideoFallback) return null;
+          }
+          setWebWorking(true);
+          final WebPlayerResult res;
+          try {
+            res = await wp.resolve(
+              videoId,
+              shouldStop: () => run.stopped,
+            );
+          } finally {
+            setWebWorking(false);
+          }
+          if (run.stopped || !_allowVideoFallback) return null;
+          if (res.outcome == WebPlayerOutcome.ok && res.url != null) {
+            _lastWebPlayerSuccessAt = DateTime.now();
+            final stream = ResolvedAudioStream(
+              url: res.url!,
+              headers: res.headers,
+              lowQuality: false,
+              isVideo: true,
+            );
+            onEarlyWin(stream);
+            return stream;
+          }
+          if (res.outcome != WebPlayerOutcome.outOfDate) {
+            return null;
+          }
+        }
+        return null;
+      } finally {
+        setWebWorking(false);
+        releasePause();
+      }
+    }
+
+    Future<void> startWebStep({required bool pauseIfReady}) async {
+      if (webStepStarted ||
+          !_allowVideoFallback ||
+          _webPlayer == null ||
+          run.stopped) {
+        return;
+      }
+      webStepStarted = true;
+      final wp = _webPlayer;
+      final wasReady = wp.isReady;
+      final pauseDone = Completer<void>();
+      webStepFuture = runWebStep(pauseDone);
+      if (pauseIfReady && wasReady) {
+        await Future.any([
+          pauseDone.future,
+          Future<void>.delayed(const Duration(milliseconds: 2500)),
+        ]);
+      }
+    }
+
     final vision = await _resolveViaVisionOs(
       videoId,
       lowQuality: lowQuality,
@@ -897,31 +1075,50 @@ class InnerTubeService {
       elapsed: elapsed,
       rotationBudget: rotationBudget,
       maxQuestions: maxQuestions,
+      onFirstRefusal: warmWebOnce,
+      onWebStepTrigger: () => startWebStep(pauseIfReady: true),
+      waitBeforeNextQuestion: waitWhileWebWorking,
     );
     var resolved = vision.stream;
     final failure = vision.failure;
     if (resolved == null && failure != null) {
       run.primaryFailure = failure;
     }
+    if (resolved == null &&
+        failure == StreamFailure.refused &&
+        !webStepStarted &&
+        _allowVideoFallback &&
+        _webPlayer != null &&
+        !run.stopped) {
+      unawaited(startWebStep(pauseIfReady: false));
+    }
 
-    // Optional tier: youtube_explode ANDROID, only when Video Fallback is on.
-    if (resolved == null && allowVideoFallback && !run.expired) {
+    // Optional tier: youtube_explode ANDROID, only when Video Fallback is on
+    // and there is no web player.
+    if (resolved == null &&
+        _allowVideoFallback &&
+        _webPlayer == null &&
+        !run.stopped) {
       final videoFallback = <(ResolvedAudioStream, int)>[];
       for (final client in streamClients) {
-        if (resolved != null || run.expired) break;
+        if (resolved != null || run.stopped || !_allowVideoFallback) break;
         final clientLabel =
             client.payload['context']?['client']?['clientName']?.toString() ??
                 'client';
         try {
           final manifest = await _fetchManifest(videoId, client);
-          if (run.expired) break;
+          if (run.stopped || !_allowVideoFallback) break;
           final ua = clientUserAgent(client);
           final hdrs = <String, String>{'User-Agent': ?ua};
           final muxed = manifest.muxed.toList()
             ..sort((a, b) => a.size.totalBytes.compareTo(b.size.totalBytes));
           for (final s in muxed) {
             videoFallback.add((
-              ResolvedAudioStream(url: s.url.toString(), headers: hdrs),
+              ResolvedAudioStream(
+                url: s.url.toString(),
+                headers: hdrs,
+                isVideo: true,
+              ),
               s.size.totalBytes,
             ));
           }
@@ -936,7 +1133,7 @@ class InnerTubeService {
           } else {
             final probes = <String>[];
             for (final s in candidates) {
-              if (run.expired) break;
+              if (run.stopped || !_allowVideoFallback) break;
               final candidate = ResolvedAudioStream(
                 url: s.url.toString(),
                 headers: hdrs,
@@ -945,7 +1142,7 @@ class InnerTubeService {
               final reach = await _probeStreamFullness(
                 candidate,
                 knownLength: s.size.totalBytes,
-                shouldStop: () => run.expired,
+                shouldStop: () => run.stopped || !_allowVideoFallback,
               );
               if (reach == 2) {
                 logEvent(
@@ -959,7 +1156,7 @@ class InnerTubeService {
               }
               probes.add('${s.tag}:$reach');
             }
-            if (resolved == null && !run.expired) {
+            if (resolved == null && !run.stopped) {
               logEvent(
                 'resolve',
                 'tier=ytExplode($clientLabel) vid=$videoId fail=probe '
@@ -976,14 +1173,17 @@ class InnerTubeService {
         }
       }
 
-      if (resolved == null && videoFallback.isNotEmpty && !run.expired) {
+      if (resolved == null &&
+          videoFallback.isNotEmpty &&
+          _allowVideoFallback &&
+          !run.stopped) {
         final probes = <String>[];
         for (final (candidate, size) in videoFallback) {
-          if (resolved != null || run.expired) break;
+          if (resolved != null || run.stopped || !_allowVideoFallback) break;
           final reach = await _probeStreamFullness(
             candidate,
             knownLength: size,
-            shouldStop: () => run.expired,
+            shouldStop: () => run.stopped || !_allowVideoFallback,
           );
           final itag =
               Uri.tryParse(candidate.url)?.queryParameters['itag'] ?? '-';
@@ -998,7 +1198,7 @@ class InnerTubeService {
             probes.add('$itag:$reach');
           }
         }
-        if (resolved == null && !run.expired) {
+        if (resolved == null && !run.stopped) {
           logEvent(
             'resolve',
             'tier=videoFallback vid=$videoId fail=probe '
@@ -1009,9 +1209,9 @@ class InnerTubeService {
     }
 
     // Optional tier: user-configured Piped instances.
-    if (resolved == null && !run.expired) {
+    if (resolved == null && !run.stopped) {
       for (final base in pipedInstances) {
-        if (run.expired) break;
+        if (run.stopped) break;
         final cleanBase = base.endsWith('/')
             ? base.substring(0, base.length - 1)
             : base;
@@ -1022,7 +1222,7 @@ class InnerTubeService {
         try {
           final res =
               await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
-          if (run.expired) break;
+          if (run.stopped) break;
           final streams = res.data?['audioStreams'] as List<dynamic>?;
           if (streams != null && streams.isNotEmpty) {
             final ordered = orderAudioCandidates<dynamic>(
@@ -1031,7 +1231,7 @@ class InnerTubeService {
               lowQuality: lowQuality,
             );
             for (final item in ordered) {
-              if (run.expired) break;
+              if (run.stopped) break;
               final url = item['url'] as String?;
               if (url == null || url.isEmpty) continue;
               final candidate =
@@ -1041,7 +1241,7 @@ class InnerTubeService {
               if (await _probeStreamFullness(
                     candidate,
                     knownLength: length,
-                    shouldStop: () => run.expired,
+                    shouldStop: () => run.stopped,
                   ) ==
                   2) {
                 final itag = item['itag'] ?? '-';
@@ -1057,7 +1257,7 @@ class InnerTubeService {
               }
             }
             if (resolved != null) break;
-            if (!run.expired) {
+            if (!run.stopped) {
               logEvent(
                 'resolve',
                 'tier=piped($host) vid=$videoId fail=unreachable '
@@ -1075,6 +1275,14 @@ class InnerTubeService {
           continue;
         }
       }
+    }
+
+    if (resolved == null &&
+        failure == StreamFailure.refused &&
+        _allowVideoFallback &&
+        !run.stopped &&
+        webStepFuture != null) {
+      resolved = await webStepFuture;
     }
 
     return (stream: resolved, failure: resolved != null ? null : failure);
@@ -1283,12 +1491,12 @@ class InnerTubeService {
     return 'type=${error.runtimeType}';
   }
 
-  Future<void> _recordGoodVisitor(String? usedId, String videoId) async {
+  void _recordGoodVisitor(String? usedId, String videoId) {
     if (usedId == null || usedId.isEmpty) return;
     _playerVisitorData = usedId;
     _provenVisitorId = usedId;
     _provenVisitorVideoId = videoId;
-    await _persistPlayerVisitor(usedId);
+    unawaited(_persistPlayerVisitor(usedId));
   }
 
   Future<VisionOsAttempt> _runPlayerAttempt(
@@ -1317,11 +1525,10 @@ class InnerTubeService {
               visitorData: visitorData,
               lowQuality: lowQuality,
               probeAllCandidates: probeAllCandidates,
-              shouldStop: () => run.expired,
+              shouldStop: () => run.stopped,
             );
             markAnswered();
-            if (result.outcome == VisionOsOutcome.addressRefused &&
-                !run.expired) {
+            if (result.outcome == VisionOsOutcome.addressRefused) {
               renewThis();
             }
             return result;
@@ -1336,7 +1543,7 @@ class InnerTubeService {
             }
             if (reused &&
                 !retriedDeadConnection &&
-                !run.expired &&
+                !run.stopped &&
                 _failureForNetworkError(e) != null) {
               retriedDeadConnection = true;
               retryOnRenewed = true;
@@ -1351,7 +1558,7 @@ class InnerTubeService {
           }
         });
       } catch (_) {
-        if (retryOnRenewed && !run.expired) continue;
+        if (retryOnRenewed && !run.stopped) continue;
         rethrow;
       }
     }
@@ -1391,7 +1598,7 @@ class InnerTubeService {
   }) async {
     var idx = routeIdx;
     for (var attempt = 1; attempt <= 3; attempt++) {
-      if (run.expired || usableRoutes.isEmpty) {
+      if (run.stopped || usableRoutes.isEmpty) {
         return (failure: null, routeIdx: idx);
       }
       if (rotationBudget != null && elapsed.elapsed >= rotationBudget) {
@@ -1410,6 +1617,9 @@ class InnerTubeService {
           lowQuality: lowQuality,
           run: run,
         );
+        if (run.stopped) {
+          return (failure: null, routeIdx: idx);
+        }
         if (check.outcome == VisionOsOutcome.ok) {
           _routeCooldownUntil.remove(route);
           _preferredRoute = route;
@@ -1483,6 +1693,9 @@ class InnerTubeService {
             'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
                 'id=kept fail=${is4xx ? 'refused' : 'exception'} ${_describeError(e)}',
           );
+          if (run.stopped) {
+            return (failure: null, routeIdx: idx);
+          }
           if (is4xx) {
             if (_provenVisitorId == visitorId) {
               _provenVisitorId = null;
@@ -1513,6 +1726,10 @@ class InnerTubeService {
     required Stopwatch elapsed,
     required Duration? rotationBudget,
     required int maxQuestions,
+    required void Function() onFirstRefusal,
+    required Future<void> Function() onWebStepTrigger,
+    required Future<void> Function(Duration? lastQuestionEndedAt)
+        waitBeforeNextQuestion,
   }) async {
     await _ensurePlayerVisitorLoaded();
     if (_playerRoutes.isEmpty) {
@@ -1546,6 +1763,27 @@ class InnerTubeService {
     var secondOpinionOnly = false;
     StreamFailure? lastRouteFailure;
     var questionsUsed = 0;
+    Duration? lastQuestionEndedAt;
+    final recentWebSuccess = _lastWebPlayerSuccessAt != null &&
+        DateTime.now().difference(_lastWebPlayerSuccessAt!) <
+            _recentWebPlayerWindow;
+    final webThreshold = recentWebSuccess ? 1 : 3;
+    var sawRefusalThisLookup = false;
+
+    void noteRefusal() {
+      sawRefusalThisLookup = true;
+      onFirstRefusal();
+    }
+
+    Future<void> triggerWebIfDue() async {
+      if (!sawRefusalThisLookup ||
+          questionsUsed < webThreshold ||
+          secondOpinionOnly ||
+          run.stopped) {
+        return;
+      }
+      await onWebStepTrigger();
+    }
 
     bool takeQuestion() {
       if (questionsUsed >= maxQuestions) return false;
@@ -1554,7 +1792,8 @@ class InnerTubeService {
     }
 
     while (questionsUsed < maxQuestions) {
-      if (run.expired || usableRoutes.isEmpty) break;
+      await waitBeforeNextQuestion(lastQuestionEndedAt);
+      if (run.stopped || usableRoutes.isEmpty) break;
       final cached = _streamCache[_cacheKey(videoId, lowQuality)];
       if (cached != null && cached.isValid) {
         return (stream: cached.stream, failure: null);
@@ -1615,29 +1854,37 @@ class InnerTubeService {
           probeAllCandidates: question == maxQuestions,
           run: run,
         );
+        lastQuestionEndedAt = elapsed.elapsed;
         final usedId = result.visitorData ?? candidateId;
+
+        if (result.outcome == VisionOsOutcome.ok) {
+          _routeCooldownUntil.remove(route);
+          _preferredRoute = route;
+          _lastWebPlayerSuccessAt = null;
+          _recordGoodVisitor(usedId, videoId);
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                'net=${route.name} id=$idKind ok ${result.detail}',
+          );
+          if (run.finished) break;
+          return (
+            stream: ResolvedAudioStream(
+              url: result.format!['url'] as String,
+              headers: const {'User-Agent': visionOsUserAgent},
+              lowQuality: lowQuality,
+            ),
+            failure: null,
+          );
+        }
+        if (run.finished) break;
 
         switch (result.outcome) {
           case VisionOsOutcome.ok:
-            _routeCooldownUntil.remove(route);
-            _preferredRoute = route;
-            await _recordGoodVisitor(usedId, videoId);
-            logEvent(
-              'resolve',
-              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
-                  'net=${route.name} id=$idKind ok ${result.detail}',
-            );
-            return (
-              stream: ResolvedAudioStream(
-                url: result.format!['url'] as String,
-                headers: const {'User-Agent': visionOsUserAgent},
-                lowQuality: lowQuality,
-              ),
-              failure: null,
-            );
+            break;
 
           case VisionOsOutcome.addressRefused:
-            if (run.expired) break;
+            if (run.stopped) break;
             run.sawRefusal = true;
             logEvent(
               'resolve',
@@ -1647,6 +1894,7 @@ class InnerTubeService {
             if (secondOpinionOnly) {
               return (stream: null, failure: StreamFailure.unavailable);
             }
+            noteRefusal();
             if (candidateId == null && question > 1) {
               // A safety-net rotation just minted a new id; reset the streak so
               // the new id gets three full retries on fresh connections before rotating again.
@@ -1668,7 +1916,7 @@ class InnerTubeService {
             }
 
           case VisionOsOutcome.refused:
-            if (run.expired) break;
+            if (run.stopped) break;
             addressRefusedStreak = 0;
             logEvent(
               'resolve',
@@ -1686,8 +1934,10 @@ class InnerTubeService {
               if (stopFailure != null) {
                 return (stream: null, failure: stopFailure);
               }
+              noteRefusal();
             } else {
               run.sawRefusal = true;
+              noteRefusal();
             }
 
           case VisionOsOutcome.unavailable:
@@ -1708,6 +1958,9 @@ class InnerTubeService {
             }
             return (stream: null, failure: StreamFailure.unavailable);
         }
+
+        await triggerWebIfDue();
+        if (run.stopped) break;
       } on StreamProbeNetworkException catch (e) {
         final netFailure =
             _failureForNetworkError(e.cause) ?? StreamFailure.noConnection;
@@ -1719,6 +1972,7 @@ class InnerTubeService {
         );
         return (stream: null, failure: netFailure);
       } catch (e) {
+        lastQuestionEndedAt = elapsed.elapsed;
         final netFailure = _failureForNetworkError(e);
         if (netFailure != null) {
           logEvent(
@@ -1754,6 +2008,7 @@ class InnerTubeService {
               'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
                   'net=${route.name} id=kept fail=refused ${_describeError(e)}',
             );
+            if (run.stopped) break;
             refusedIds.add(candidateId);
             activeId = null;
             activeIdIsKept = false;
@@ -1761,6 +2016,9 @@ class InnerTubeService {
             if (stopFailure != null) {
               return (stream: null, failure: stopFailure);
             }
+            noteRefusal();
+            await triggerWebIfDue();
+            if (run.stopped) break;
             continue;
           }
           logEvent(
@@ -2044,6 +2302,7 @@ class InnerTubeService {
   }
 
   void dispose() {
+    _webPlayer?.dispose();
     if (_ownsPlayerRoutes) {
       for (final route in _playerRoutes) {
         route.close();

@@ -10,7 +10,10 @@ import 'package:senritsu/core/constants/app_constants.dart';
 import 'package:senritsu/data/services/innertube_service.dart';
 import 'package:senritsu/data/services/local_stream_proxy.dart';
 import 'package:senritsu/data/services/player_route.dart';
+import 'package:senritsu/data/services/player_script.dart';
+import 'package:senritsu/data/services/web_player.dart';
 import 'package:senritsu/data/storage/local_storage.dart';
+import 'package:senritsu/state/player_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _CapturedRequest {
@@ -1869,6 +1872,333 @@ void main() {
       expect(stream!.url, contains('piped.test/audio/slow.m4a'));
     });
   });
+
+  group('InnerTubeService WebPlayer fallback (brief-7)', () {
+    late Directory scriptDir;
+
+    setUp(() async {
+      scriptDir = await Directory.systemTemp.createTemp('senritsu_it_web_');
+    });
+
+    tearDown(() async {
+      if (await scriptDir.exists()) {
+        await scriptDir.delete(recursive: true);
+      }
+    });
+
+    WebPlayer makeWebPlayer({
+      required bool succeed,
+      required void Function(String kind) onCall,
+    }) {
+      final webAdapter = _FakeYouTubeAdapter((req) async {
+        final path = req.options.uri.path;
+        if (path == '/iframe_api') {
+          onCall('iframe_api');
+          return ResponseBody.fromString(
+            'https://www.youtube.com/s/player/12345678/base.js',
+            200,
+          );
+        }
+        if (path.contains('/base.js')) {
+          onCall('base.js');
+          return ResponseBody.fromString('var sts=20888;', 200);
+        }
+        if (path == '/youtubei/v1/player') {
+          onCall('web_player');
+          if (!succeed) {
+            return _jsonResponse({
+              'playabilityStatus': {
+                'status': 'LOGIN_REQUIRED',
+                'reason': 'Sign in',
+              },
+            });
+          }
+          return _jsonResponse({
+            'playabilityStatus': {'status': 'OK'},
+            'streamingData': {
+              'formats': [
+                {
+                  'itag': 18,
+                  'mimeType': 'video/mp4',
+                  'contentLength': '2000000',
+                  'url':
+                      'https://web.googlevideo.com/videoplayback?itag=18&n=rawN',
+                },
+              ],
+            },
+          });
+        }
+        return _rangeResponse(req, totalLength: 2000000, allowTail: true);
+      });
+      return WebPlayer(
+        solver: _FakeScriptSolver(),
+        directory: () async => scriptDir,
+        dio: _dioFor(webAdapter),
+      );
+    }
+
+    test('allowVideoFallback off makes no WebPlayer requests and drops cached video URLs',
+        () async {
+      final webCalls = <String>[];
+      final webPlayer = makeWebPlayer(succeed: true, onCall: webCalls.add);
+      final visionAdapter = _FakeYouTubeAdapter((req) async {
+        return _jsonResponse(_statusPlayerJson(
+          visitorData: req.visitorHeader ?? 'kept',
+          status: 'LOGIN_REQUIRED',
+          reason: "Sign in to confirm you're not a bot",
+        ));
+      });
+      final service = InnerTubeService(
+        dio: _dioFor(visionAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(service.dispose);
+
+      // Warm up and cache a video-fallback stream, then switch the setting off.
+      await webPlayer.warmUp();
+      expect(webPlayer.isReady, isTrue);
+      final video = await service.resolveAudioStream('vidCachedVideo');
+      expect(video, isNotNull);
+      expect(video!.isVideo, isTrue);
+
+      service.allowVideoFallback = false;
+      webCalls.clear();
+
+      expect(service.canUseWebPlayer, isTrue);
+      expect(service.allowVideoFallback, isFalse);
+      expect(await service.resolveAudioStream('vidCachedVideo'), isNull);
+      expect(await service.resolveAudioStream('vidOff'), isNull);
+      expect(webCalls, isEmpty);
+      expect(
+        PlayerController.playbackFailureMessage(
+          StreamFailure.refused,
+          suggestVideoFallback:
+              service.canUseWebPlayer && !service.allowVideoFallback,
+        ),
+        contains('turn on Video Fallback'),
+      );
+    });
+
+    test('asks WebPlayer after 3 refusals, then after 1 question following a recent success',
+        () async {
+      final events = <String>[];
+      final webPlayer = makeWebPlayer(
+        succeed: true,
+        onCall: (k) {
+          if (k == 'web_player') events.add('web');
+        },
+      );
+      final visionAdapter = _FakeYouTubeAdapter((req) async {
+        events.add('vision');
+        return _jsonResponse(_statusPlayerJson(
+          visitorData: req.visitorHeader ?? 'kept',
+          status: 'LOGIN_REQUIRED',
+          reason: "Sign in to confirm you're not a bot",
+        ));
+      });
+      final service = InnerTubeService(
+        dio: _dioFor(visionAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(service.dispose);
+      await webPlayer.warmUp();
+
+      final s1 = await service.resolveAudioStream('vid1', lowQuality: true);
+      expect(s1, isNotNull);
+      expect(s1!.url, contains('web.googlevideo.com'));
+      expect(s1.headers['User-Agent'], WebPlayer.userAgent);
+      expect(s1.lowQuality, isFalse);
+      expect(s1.isVideo, isTrue);
+      expect(events, ['vision', 'vision', 'vision', 'web']);
+
+      events.clear();
+      final s2 = await service.resolveAudioStream('vid2');
+      expect(s2, isNotNull);
+      expect(events, ['vision', 'web']);
+    });
+
+    test('M1: VISIONOS HTTP 403 still triggers WebPlayer', () async {
+      final webCalls = <String>[];
+      final webPlayer = makeWebPlayer(succeed: true, onCall: webCalls.add);
+      final visionAdapter = _FakeYouTubeAdapter((req) async {
+        return ResponseBody.fromString('forbidden', 403);
+      });
+      final service = InnerTubeService(
+        dio: _dioFor(visionAdapter),
+        webPlayer: webPlayer,
+      )..allowVideoFallback = true;
+      addTearDown(service.dispose);
+      await webPlayer.warmUp();
+
+      final stream = await service.resolveAudioStream('vid403');
+      expect(stream, isNotNull);
+      expect(stream!.url, contains('web.googlevideo.com'));
+      expect(webCalls, contains('web_player'));
+    });
+
+    test('K1: hanging script preparation does not block VISIONOS from succeeding on Q4',
+        () async {
+      final holdScript = Completer<void>();
+      final webAdapter = _FakeYouTubeAdapter((req) async {
+        if (req.options.uri.path == '/iframe_api') {
+          return ResponseBody.fromString(
+            'https://www.youtube.com/s/player/12345678/base.js',
+            200,
+          );
+        }
+        await holdScript.future;
+        return ResponseBody.fromString('var sts=20888;', 200);
+      });
+      final webPlayer = WebPlayer(
+        solver: _FakeScriptSolver(),
+        directory: () async => scriptDir,
+        dio: _dioFor(webAdapter),
+      );
+      var visionCalls = 0;
+      final visionAdapter = _FakeYouTubeAdapter((req) async {
+        if (req.isPlayer) {
+          visionCalls++;
+          if (visionCalls <= 3) {
+            return _jsonResponse(_statusPlayerJson(
+              visitorData: req.visitorHeader ?? 'kept',
+              status: 'LOGIN_REQUIRED',
+              reason: "Sign in to confirm you're not a bot",
+            ));
+          }
+          return _jsonResponse(_okPlayerJson(
+            visitorData: req.visitorHeader ?? 'kept',
+            formats: _twoAudioFormats('visionQ4'),
+          ));
+        }
+        return _rangeResponse(req, totalLength: 3000000, allowTail: true);
+      });
+      final service = InnerTubeService(
+        dio: _dioFor(visionAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(() async {
+        if (!holdScript.isCompleted) holdScript.complete();
+        await webPlayer.whenReady();
+        service.dispose();
+      });
+
+      final stream = await service.resolveAudioStream('vidNonBlock');
+      expect(stream, isNotNull);
+      expect(stream!.url, contains('/visionQ4/140'));
+      expect(visionCalls, 4);
+    });
+
+    test('VISIONOS loop continues where it left off when WebPlayer fails',
+        () async {
+      var visionCount = 0;
+      var webCount = 0;
+      final webPlayer = makeWebPlayer(
+        succeed: false,
+        onCall: (k) {
+          if (k == 'web_player') webCount++;
+        },
+      );
+      final visionAdapter = _FakeYouTubeAdapter((req) async {
+        if (req.isPlayer) {
+          visionCount++;
+          if (visionCount <= 4) {
+            return _jsonResponse(_statusPlayerJson(
+              visitorData: req.visitorHeader ?? 'kept',
+              status: 'LOGIN_REQUIRED',
+              reason: "Sign in to confirm you're not a bot",
+            ));
+          }
+          return _jsonResponse(_okPlayerJson(
+            visitorData: req.visitorHeader ?? 'kept',
+            formats: _twoAudioFormats('visionRecovered'),
+          ));
+        }
+        return _rangeResponse(req, totalLength: 3000000, allowTail: true);
+      });
+      final service = InnerTubeService(
+        dio: _dioFor(visionAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(service.dispose);
+      await webPlayer.warmUp();
+
+      final stream = await service.resolveAudioStream('vidContinue');
+      expect(stream, isNotNull);
+      expect(stream!.url, contains('/visionRecovered/140'));
+      expect(webCount, 1);
+      expect(visionCount, greaterThanOrEqualTo(5));
+    });
+
+    test('unavailable and noConnection paths do not ask WebPlayer', () async {
+      var webCount = 0;
+      final webPlayer = makeWebPlayer(
+        succeed: true,
+        onCall: (k) {
+          if (k == 'web_player') webCount++;
+        },
+      );
+      await webPlayer.warmUp();
+      final unavailAdapter = _FakeYouTubeAdapter((req) async {
+        return _jsonResponse(_statusPlayerJson(
+          visitorData: req.visitorHeader ?? 'kept',
+          status: 'ERROR',
+          reason: 'Video unavailable',
+        ));
+      });
+      final service1 = InnerTubeService(
+        dio: _dioFor(unavailAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(service1.dispose);
+      expect(await service1.resolveAudioStream('vidUnavail'), isNull);
+      expect(webCount, 0);
+
+      final offlineAdapter = _FakeYouTubeAdapter((req) async {
+        throw DioException.connectionError(
+          requestOptions: req.options,
+          reason: 'offline',
+          error: const SocketException('Network is unreachable'),
+        );
+      });
+      final service2 = InnerTubeService(
+        dio: _dioFor(offlineAdapter),
+        webPlayer: webPlayer,
+        loadPlayerVisitor: () async => 'kept',
+      )..allowVideoFallback = true;
+      addTearDown(service2.dispose);
+      expect(await service2.resolveAudioStream('vidOffline'), isNull);
+      expect(webCount, 0);
+      await webPlayer.warmUp();
+    });
+  });
+}
+
+class _FakeScriptSolver implements PlayerScriptSolver {
+  @override
+  String get version => 'fake-1';
+
+  @override
+  Future<int> prepare({required File player, required File prepared}) async {
+    await prepared.parent.create(recursive: true);
+    await prepared.writeAsString('prepared');
+    return 20888;
+  }
+
+  @override
+  Future<({String? n, String? signature})> solve(
+    File prepared, {
+    String? n,
+    String? signature,
+  }) async =>
+      (
+        n: n == null ? null : 'ok_$n',
+        signature: signature == null ? null : 'ok_$signature',
+      );
 }
 
 class _ClosableAdapter implements HttpClientAdapter {

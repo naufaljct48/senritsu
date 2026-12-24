@@ -15,8 +15,9 @@
   - Lock Screen / Control Center Now Playing artwork, seek bar, AirPods tap controls, auto-pause on headphone disconnect or phone call.
 - **Audio Stream Fallback Chain (Anti-Broken Pure Client):**
   1. InnerTube `/player` (`VISIONOS` client context over IPv6-first / IPv4 routes, renewing connections on turned-away addresses, rotating anonymous visitor ids on cut-off streams, saving the working id, bounded by a 15-second lookup limit)
-  2. `youtube_explode_dart` ANDROID fallback (opt-in only, when Video Fallback is turned on in Settings)
-  3. User-configured Piped instances (empty by default; editable in Settings without rebuilding `.ipa`)
+  2. InnerTube `WEB_REMIX` progressive `itag` 18 via on-device JavaScriptCore (`assets/js/ejs/` solver, iOS/macOS, opt-in only when Video Fallback is turned on in Settings; runs alongside `VISIONOS`)
+  3. `youtube_explode_dart` ANDROID fallback (opt-in only when Video Fallback is turned on, and only on platforms without the web player)
+  4. User-configured Piped instances (empty by default; editable in Settings without rebuilding `.ipa`)
 - **Metadata & Search (YT Music + Spotify Unified):**
   - **YT Music:** InnerTube API (`music.youtube.com/youtubei/v1/search`, `/browse`, `/next`) + `youtube_explode_dart`.
   - **Spotify:** Web Player `sp_dc` cookie exchange (for personal playlists, liked songs, catalog search, ISRC) + public Spotify track/playlist URL paste support.

@@ -1609,7 +1609,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         final failure = resolveError != null
             ? null
             : _innerTube.lookupFailureFor(resolvedTrack.videoId!);
-        final msg = playbackFailureMessage(failure);
+        final msg = playbackFailureMessage(
+          failure,
+          suggestVideoFallback:
+              _innerTube.canUseWebPlayer && !_innerTube.allowVideoFallback,
+        );
         logEvent(
           'player',
           'error load=#$load reason=${failure?.name ?? 'none'} '
@@ -1653,10 +1657,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   }
 
   /// Short, URL-free text for a track that could not be played.
-  static String playbackFailureMessage(StreamFailure? reason) {
+  static String playbackFailureMessage(
+    StreamFailure? reason, {
+    bool suggestVideoFallback = false,
+  }) {
     final why = switch (reason) {
       StreamFailure.expired => 'stream expired',
-      StreamFailure.refused => 'YouTube refused it, try again or switch networks',
+      StreamFailure.refused => suggestVideoFallback
+          ? 'YouTube refused it, try again, switch networks or turn on Video Fallback'
+          : 'YouTube refused it, try again or switch networks',
       StreamFailure.unavailable => 'not available on YouTube',
       StreamFailure.noConnection => 'no connection',
       StreamFailure.timedOut => 'connection timed out',
@@ -1781,7 +1790,11 @@ class PlayerController extends StateNotifier<PlayerUiState> {
             ? (_innerTube.lookupFailureFor(videoId) ??
                 _audioHandler.streamFailureFor(videoId))
             : _audioHandler.streamFailureFor(videoId);
-    final msg = playbackFailureMessage(reason);
+    final msg = playbackFailureMessage(
+      reason,
+      suggestVideoFallback:
+          _innerTube.canUseWebPlayer && !_innerTube.allowVideoFallback,
+    );
     logEvent(
       'player',
       'error vid=${videoId ?? 'none'} reason=${reason?.name ?? 'none'} msg=$msg',
