@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/naufaljct48/senritsu/compare/v0.1.4...v0.1.5) (2026-12-24)
+
+
+### Bug Fixes
+
+* ask the YouTube Music web player when an address stays refused ([aecb566](https://github.com/naufaljct48/senritsu/commit/aecb56652d61a12ccc96032ada0f8d964ff65264))
+* keep playing when YouTube refuses a visitor id or the network address ([5cef2b1](https://github.com/naufaljct48/senritsu/commit/5cef2b1e14d0b0f9985fd6c56bd67c2b82332db9))
+
 ## [0.1.4](https://github.com/naufaljct48/senritsu/compare/v0.1.3...v0.1.4) (2026-12-21)
 
 
