@@ -2,11 +2,11 @@
 
 ## Playback won't start
 
-Senritsu asks YouTube for an audio-only stream and tries several sources in order. A stream is used only if it can be read to the end. YouTube changes its clients from time to time, and that can break playback until the app catches up.
+Senritsu asks YouTube for an audio-only stream (rotating anonymous visitor ids if refused) and only uses a stream that can be read to the end. YouTube changes its clients from time to time, and that can break playback until the app catches up.
 
 - Update to the [latest release](https://github.com/naufaljct48/senritsu/releases/latest) first. Fixes for this usually ship there.
 - **Settings → Playback → Video Fallback** lets the app use the muxed video file when audio-only fails. It uses more data, because the video is downloaded too.
-- **Settings → More → Advanced** has the PoToken reset and the list of Piped fallback instances.
+- **Settings → More → Advanced** lets you add Piped fallback instances (empty by default).
 
 If it still won't play, [report a bug](#report-a-bug) with the diagnostic log.
 

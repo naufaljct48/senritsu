@@ -14,7 +14,11 @@ final audioHandlerProvider = Provider<SenritsuAudioHandler>(
 final localStorageProvider = Provider<LocalStorage>((ref) => LocalStorage());
 
 final innerTubeServiceProvider = Provider<InnerTubeService>((ref) {
-  final service = InnerTubeService();
+  final storage = ref.read(localStorageProvider);
+  final service = InnerTubeService(
+    loadPlayerVisitor: storage.getPlayerVisitorData,
+    savePlayerVisitor: storage.setPlayerVisitorData,
+  );
   ref.onDispose(service.dispose);
   return service;
 });

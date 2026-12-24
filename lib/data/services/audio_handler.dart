@@ -9,12 +9,7 @@ import 'local_stream_proxy.dart';
 /// Bridges `media_kit` (libmpv audio engine) with `audio_service` + `audio_session`
 /// so iOS Lock Screen, Control Center, AirPods, and background playback stay rock-solid.
 class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
-  final Player player = Player(
-    configuration: const PlayerConfiguration(
-      title: 'Senritsu',
-      bufferSize: 16 * 1024 * 1024, // 16MB smooth buffer for unstable mobile networks
-    ),
-  );
+  final Player player;
   final LocalStreamProxy _streamProxy = LocalStreamProxy();
 
   Future<void> Function()? onSkipNext;
@@ -22,6 +17,8 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   /// Set while the selected track still needs to be opened. The engine
   /// may still hold the previous song after a failed or pending selection.
   Future<void> Function()? onPlayIdle;
+  /// Reports whether a track is currently being resolved/loaded.
+  bool Function()? isLoading;
   void Function()? onTrackCompleted;
 
   /// An mpv error, or the proxy failing a request for the open track.
@@ -35,9 +32,18 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   String? _openVideoId;
 
   bool _wasPlayingBeforeInterruption = false;
-  // mpv reports playing=false on failure as well as on an actual pause.
+  // User's playback intent; mpv reports playing=false on failure as well as pause.
   bool _playRequested = false;
+  int _intentRev = 0;
+  int _openingCount = 0;
+
   bool get playRequested => _playRequested;
+  int get intentRevision => _intentRev;
+  set playRequested(bool value) {
+    _playRequested = value;
+    _intentRev++;
+  }
+
   bool? _lastBuffering;
   Duration? _previousDuration;
   int _openSeq = 0;
@@ -45,6 +51,15 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   /// Position to report until mpv's own `time-pos` catches up after a seek or
   /// a track load; until then `player.state.position` still holds the old value.
   Duration? _positionOverride;
+
+  /// Resume after an audio interruption only when the user still wanted music
+  /// and audio was playing or loading.
+  static bool shouldResumeAfterInterruption({
+    required bool playing,
+    required bool loading,
+    required bool playRequested,
+  }) =>
+      playRequested && (playing || loading);
 
   /// Avoids republishing [mediaItem] (which reloads artwork on iOS) for
   /// sub-second container duration jitter once a valid duration is set.
@@ -57,7 +72,14 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     return (current - reported).abs() >= const Duration(seconds: 1);
   }
 
-  SenritsuAudioHandler() {
+  SenritsuAudioHandler({Player? player})
+      : player = player ??
+            Player(
+              configuration: const PlayerConfiguration(
+                title: 'Senritsu',
+                bufferSize: 16 * 1024 * 1024, // 16MB smooth buffer for unstable mobile networks
+              ),
+            ) {
     _streamProxy.onRequestFailed = (videoId) {
       if (videoId != _openVideoId) return;
       final why = _streamProxy.failureFor(videoId)?.name ?? 'unknown';
@@ -108,15 +130,21 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
 
       session.interruptionEventStream.listen((event) {
         if (event.begin) {
+          final loading = isLoading?.call() ?? (onPlayIdle != null);
           logEvent(
             'audio',
             'interruption begin type=${event.type.name} '
-                'playing=${player.state.playing}',
+                'playing=${player.state.playing} loading=$loading '
+                'playRequested=$playRequested',
           );
           if (event.type == AudioInterruptionType.duck) {
             player.setVolume(28);
           } else {
-            _wasPlayingBeforeInterruption = player.state.playing;
+            _wasPlayingBeforeInterruption = shouldResumeAfterInterruption(
+              playing: player.state.playing,
+              loading: loading,
+              playRequested: playRequested,
+            );
             pause();
           }
         } else {
@@ -231,7 +259,8 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     );
   }
 
-  /// [startAt]: position to open at. [play]: false opens paused.
+  /// [startAt]: position to open at. Reads [playRequested] right before mpv
+  /// opens the URL and reconciles afterwards if play/pause arrived during open.
   /// [beforeOpen]: called right before mpv opens the URL; returning false skips
   /// the open (the caller's load was superseded meanwhile).
   Future<void> playResolvedTrack(
@@ -240,7 +269,6 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     Map<String, String> httpHeaders = const {},
     bool lowQuality = false,
     Duration startAt = Duration.zero,
-    bool play = true,
     bool Function()? beforeOpen,
   }) async {
     try {
@@ -257,7 +285,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
           )
         : streamUrl;
     if (beforeOpen != null && !beforeOpen()) return;
-    await _openTrack(track, playableUrl, startAt: startAt, play: play);
+    await _openTrack(track, playableUrl, startAt: startAt);
   }
 
   /// [allowLowQuality]: data saver is active, so a saver-quality cache file
@@ -266,7 +294,6 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     Track track, {
     bool allowLowQuality = false,
     Duration startAt = Duration.zero,
-    bool play = true,
     bool Function()? beforeOpen,
   }) async {
     final vid = track.videoId ?? track.id;
@@ -282,7 +309,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     } catch (_) {}
 
     if (beforeOpen != null && !beforeOpen()) return false;
-    await _openTrack(track, localUrl, startAt: startAt, play: play);
+    await _openTrack(track, localUrl, startAt: startAt);
     return true;
   }
 
@@ -290,7 +317,6 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
     Track track,
     String url, {
     required Duration startAt,
-    required bool play,
   }) async {
     mediaItem.add(
       MediaItem(
@@ -312,20 +338,77 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
             : null;
     _positionOverride = startAt;
     _openVideoId = nextVideoId;
-    _playRequested = play;
+    final openPlay = playRequested;
+    final openRev = _intentRev;
     logEvent(
       'audio',
       'open vid=$_openVideoId ${describeLoopbackUrl(url)} '
-          'startAt=${startAt.inMilliseconds}ms play=$play',
+          'startAt=${startAt.inMilliseconds}ms play=$openPlay',
     );
     _broadcastState(processingState: AudioProcessingState.loading);
-    await player.open(
-      Media(url, start: startAt > Duration.zero ? startAt : null),
-      play: play,
-    );
+    _openingCount++;
+    try {
+      await player.open(
+        Media(url, start: startAt > Duration.zero ? startAt : null),
+        play: openPlay,
+      );
+    } finally {
+      _openingCount--;
+    }
     if (_openSeq != openSeq) return;
-    _broadcastState(playing: play, processingState: AudioProcessingState.ready);
+    var lastRev = openRev;
+    while (_intentRev != lastRev) {
+      lastRev = _intentRev;
+      if (playRequested) {
+        await player.play();
+      } else {
+        await player.pause();
+      }
+      if (_openSeq != openSeq) return;
+    }
+    _broadcastState(
+      playing: player.state.playing,
+      processingState: AudioProcessingState.ready,
+    );
     _syncMediaItemDuration(player.state.duration);
+  }
+
+  /// Reconciles the engine with [playRequested] after post-open steps such as
+  /// seeking to a resumed position, repeating if intent changes mid-step.
+  Future<void> syncPlaybackToIntent() async {
+    final seq = _openSeq;
+    if (_openingCount > 0) return;
+    var lastRev = _intentRev;
+    if (player.state.playing == playRequested) return;
+    var changed = false;
+
+    Future<void> apply() async {
+      changed = true;
+      if (playRequested) {
+        await _ensureProxy();
+        if (_openSeq != seq || _openingCount > 0) return;
+        if (playRequested) {
+          await player.play();
+        } else {
+          await player.pause();
+        }
+      } else {
+        await player.pause();
+      }
+    }
+
+    await apply();
+    if (_openSeq != seq || _openingCount > 0) return;
+    while (_intentRev != lastRev) {
+      lastRev = _intentRev;
+      if (player.state.playing != playRequested) {
+        await apply();
+        if (_openSeq != seq || _openingCount > 0) return;
+      }
+    }
+    if (changed) {
+      _broadcastState(playing: player.state.playing);
+    }
   }
 
   /// Last failure the proxy recorded for [videoId] (null if none known).
@@ -359,6 +442,13 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   Future<void> _ensureProxy() =>
       _streamProxy.ensureStarted().catchError((Object _) {});
 
+  /// Stops the current audio engine while loading the next track without
+  /// clearing the user's [playRequested] intent.
+  Future<void> pauseForLoad() {
+    logEvent('audio', 'cmd pauseForLoad vid=${_openVideoId ?? 'none'}');
+    return player.pause();
+  }
+
   @override
   Future<void> play() async {
     logEvent('audio', 'cmd play vid=${_openVideoId ?? 'idle'}');
@@ -367,14 +457,20 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
       await pending();
       return;
     }
-    _playRequested = true;
+    playRequested = true;
+    if (_openingCount > 0 || (isLoading?.call() ?? false)) return;
     await _ensureProxy();
-    if (_playRequested && onPlayIdle == null) await player.play();
+    if (playRequested &&
+        onPlayIdle == null &&
+        _openingCount == 0 &&
+        !(isLoading?.call() ?? false)) {
+      await player.play();
+    }
   }
 
   @override
   Future<void> pause() {
-    _playRequested = false;
+    playRequested = false;
     logEvent('audio', 'cmd pause vid=${_openVideoId ?? 'none'}');
     return player.pause();
   }
@@ -419,7 +515,7 @@ class SenritsuAudioHandler extends BaseAudioHandler with QueueHandler {
   Future<void> stop() async {
     logEvent('audio', 'cmd stop vid=${_openVideoId ?? 'none'}');
     _openVideoId = null;
-    _playRequested = false;
+    playRequested = false;
     _previousDuration = null;
     _openSeq++;
     await player.stop();

@@ -389,8 +389,17 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   final List<StreamSubscription<dynamic>> _subs = [];
   final NextTrackPlanner _nextPlanner = NextTrackPlanner();
   final PlaybackRetryGate _retryGate = PlaybackRetryGate();
+  static const int _maxAutomaticAdvanceLoads = 3;
   // Until beforeOpen runs, engine events still describe the previous song.
   int? _openedLoad;
+  // Automatic-advance state for the currently opened load, used to continue
+  // advancing if a pre-resolved track fails before any sound plays.
+  int? _autoAdvanceLoad;
+  int _autoAdvanceLoadsUsed = 0;
+  int? _autoAdvanceActiveLoad;
+  bool get _isAutoAdvanceLoading => _autoAdvanceActiveLoad == _retryGate.load;
+  Set<Track> _autoAdvanceTriedTracks = Set<Track>.identity();
+  bool _heardSoundOnCurrentLoad = false;
   bool get _acceptPlayerEvents =>
       mounted &&
       _openedLoad == _retryGate.load &&
@@ -400,7 +409,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   late final AppLifecycleListener _lifecycle;
   Timer? _sleepTimer;
   Duration? _pendingRestorePosition;
+  @visibleForTesting
+  static Duration preResolveRetryDelay = const Duration(seconds: 20);
+  static const int _maxPreResolvesPerSong = 8;
   String? _preResolvedForTrackId;
+  bool _preResolveInFlight = false;
+  bool _preResolveDone = false;
+  DateTime? _preResolveRetryAfter;
+  int _preResolveAttempts = 0;
+  int _preResolveEpoch = 0;
   String? _uiExtrasTrackId;
   static const int _initialRadioCount = 18;
   static const int _refillRadioCount = 15;
@@ -409,6 +426,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   static const int _maxRetiredRadioHistory = 100;
 
   bool _radioMode = false;
+  bool _lastRadioFillFailed = false;
   int _radioEpoch = 0;
   int _radioFillEpoch = -1;
   String? _radioPlaylistId;
@@ -472,6 +490,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _pendingRadioSkips = 0;
     _radioEpoch++;
     _radioMode = enabled;
+    _lastRadioFillFailed = false;
     _radioPlaylistId = null;
     _radioContinuation = null;
     _radioSeedVideoId = null;
@@ -519,6 +538,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     required int targetCount,
     required bool enableRadio,
   }) async {
+    _lastRadioFillFailed = false;
     // Every fresh page comes from the epoch's origin so the radio never drifts
     // away from the song the user started from.
     final origin = _radioSeedVideoId ??= seedVideoId;
@@ -544,7 +564,10 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       requests++;
       if (!mounted || epoch != _radioEpoch) return;
       // Failed fetch: keep cursor and origin so a later fill can retry.
-      if (page.tracks.isEmpty && page.playlistId == null) break;
+      if (page.tracks.isEmpty && page.playlistId == null) {
+        _lastRadioFillFailed = true;
+        break;
+      }
       if (!continued) fetchedOrigin = true;
       _radioPlaylistId = page.playlistId;
       _radioContinuation = page.continuation;
@@ -705,7 +728,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   }
 
   Future<void> _resumeSelection() async {
-    if (!mounted || state.isResolving || state.currentTrack == null) return;
+    if (!mounted || state.currentTrack == null) return;
+    _audioHandler.playRequested = true;
+    if (state.isResolving || _isAutoAdvanceLoading) return;
     if (_pendingRestorePosition != null) {
       await _resumePendingRestore();
     } else if (state.errorMessage != null) {
@@ -752,6 +777,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     _audioHandler.onSkipNext = skipToNext;
     _audioHandler.onSkipPrevious = skipToPrevious;
     _audioHandler.onPlayIdle = _resumeSelection;
+    _audioHandler.isLoading =
+        () => mounted && (state.isResolving || _isAutoAdvanceLoading);
     _audioHandler.onTrackCompleted = _handleTrackCompleted;
     _audioHandler.onPlaybackError = (_) => _recoverFromPlaybackError();
 
@@ -786,7 +813,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
     _subs.add(
       _audioHandler.player.stream.position.listen((pos) {
-        if (!_acceptPlayerEvents) return;
+        if (!_acceptPlayerEvents || state.isResolving) return;
+        if (pos > Duration.zero) _heardSoundOnCurrentLoad = true;
         final now = DateTime.now();
         if (shouldEmitPosition(
           position: pos,
@@ -816,6 +844,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   /// Plays a single track immediately (replaces queue or starts radio queue).
   Future<void> playTrack(Track track, {List<Track>? contextQueue}) async {
+    _audioHandler.playRequested = true;
     final hasContext = contextQueue != null && contextQueue.isNotEmpty;
     final queue = hasContext ? List<Track>.from(contextQueue) : [track];
     // A playlist may contain the same Spotify id at several positions.
@@ -830,8 +859,17 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     await _loadAndPlayAtIndex(idx);
   }
 
+  void _resetPreResolve() {
+    _preResolveEpoch++;
+    _preResolvedForTrackId = null;
+    _preResolveDone = false;
+    _preResolveRetryAfter = null;
+    _preResolveAttempts = 0;
+  }
+
   void addToQueue(Track track) {
     final updated = [...state.queue, track];
+    _resetPreResolve();
     state = state.copyWith(queue: updated);
     if (state.currentIndex < 0) {
       playTrack(track, contextQueue: updated);
@@ -847,6 +885,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
     final updated = List<Track>.from(state.queue);
     updated.insert(state.currentIndex + 1, track);
+    _resetPreResolve();
     state = state.copyWith(queue: updated);
     _saveSession();
   }
@@ -857,7 +896,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
     final updated = List<Track>.from(state.queue)..removeAt(index);
     final newIdx = index < state.currentIndex ? state.currentIndex - 1 : state.currentIndex;
-    _preResolvedForTrackId = null;
+    _resetPreResolve();
     _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: newIdx);
     _saveSession();
@@ -899,7 +938,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       oldIndex,
       newIndex,
     );
-    _preResolvedForTrackId = null;
+    _resetPreResolve();
     _nextPlanner.invalidate();
     state = state.copyWith(queue: updated, currentIndex: nextCurrent);
     _saveSession();
@@ -913,7 +952,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     }
     final kept = state.queue.sublist(0, state.currentIndex + 1);
     _resetRadio(enabled: false);
-    _preResolvedForTrackId = null;
+    _resetPreResolve();
     _nextPlanner.invalidate();
     state = state.copyWith(queue: kept);
     _saveSession();
@@ -921,13 +960,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   Future<void> jumpToQueueIndex(int index) async {
     if (index < 0 || index >= state.queue.length) return;
+    _audioHandler.playRequested = true;
     state = state.copyWith(currentIndex: index, clearError: true);
     await _loadAndPlayAtIndex(index);
   }
 
   Future<void> togglePlayPause() async {
     if (state.errorMessage != null) {
+      _audioHandler.playRequested = true;
       await _resumeSelection();
+    } else if (state.isResolving) {
+      // Tapping the spinner only ever reinforces play intent.
+      logEvent(
+        'player',
+        'play id=${state.currentTrack?.id ?? 'none'} resolving=true',
+      );
+      _audioHandler.playRequested = true;
     } else if (state.isPlaying) {
       logEvent(
         'player',
@@ -941,6 +989,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         'play id=${state.currentTrack?.id ?? 'none'} '
             'pendingRestore=${_pendingRestorePosition!.inMilliseconds}ms',
       );
+      _audioHandler.playRequested = true;
       await _resumePendingRestore();
     } else {
       logEvent(
@@ -982,6 +1031,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   Future<void> seekBy(Duration delta) => seek(state.position + delta);
 
   void toggleShuffle() {
+    _resetPreResolve();
     _nextPlanner.invalidate();
     final next = !state.shuffle;
     logEvent('player', 'shuffle enabled=$next');
@@ -995,67 +1045,227 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       SenritsuRepeatMode.all => SenritsuRepeatMode.one,
       SenritsuRepeatMode.one => SenritsuRepeatMode.off,
     };
+    _resetPreResolve();
     _nextPlanner.invalidate();
     logEvent('player', 'repeat mode=${next.name}');
     state = state.copyWith(repeatMode: next);
     _saveSession();
   }
 
-  Future<void> skipToNext() => _advance(automatic: false);
+  Future<void> skipToNext() async {
+    if (!mounted || state.queue.isEmpty) return;
+    final previousIntent = _audioHandler.playRequested;
+    _audioHandler.playRequested = true;
+    final intentRev = _audioHandler.intentRevision;
+    final startedLoad = await _advance(automatic: false);
+    if (!startedLoad &&
+        mounted &&
+        _audioHandler.intentRevision == intentRev) {
+      _audioHandler.playRequested = previousIntent;
+    }
+  }
 
-  Future<void> _advance({required bool automatic}) async {
+  Future<bool> _advance({required bool automatic}) async {
     // Each tap advances the cursor immediately. The load token prevents a
     // pending match or stream from opening over the newer selection.
-    if (!mounted || state.queue.isEmpty) return;
-    var next = _computeNextIndex();
-    if (next == null) {
-      final videoId = state.currentTrack?.videoId;
-      final autoQueue = _ref.read(themeControllerProvider).autoQueueEnabled;
-      if (!autoQueue || videoId == null) return;
-      final epoch = _radioEpoch;
-      final load = _retryGate.load;
-      if (!automatic) _pendingRadioSkips++;
-      await _fillRadioQueue(
-        videoId,
-        epoch: epoch,
-        targetCount: _refillRadioCount,
-        enableRadio: true,
-      );
-      if (!mounted || epoch != _radioEpoch || !_retryGate.isCurrent(load)) {
-        return;
-      }
-      final taps = _pendingRadioSkips;
-      _pendingRadioSkips = 0;
-      next = _computeNextIndex();
+    if (!mounted || state.queue.isEmpty) return false;
+    final autoLoad = automatic ? _retryGate.load : null;
+    if (autoLoad != null) _autoAdvanceActiveLoad = autoLoad;
+    try {
+      var next = _computeNextIndex();
       if (next == null) {
-        logEvent('player', 'skip next endOfQueue autoQueue=true related=0');
-        return;
+        final videoId = state.currentTrack?.videoId;
+        final autoQueue = _ref.read(themeControllerProvider).autoQueueEnabled;
+        if (!autoQueue || videoId == null) return false;
+        final epoch = _radioEpoch;
+        final load = _retryGate.load;
+        if (!automatic) _pendingRadioSkips++;
+        await _fillRadioQueue(
+          videoId,
+          epoch: epoch,
+          targetCount: _refillRadioCount,
+          enableRadio: true,
+        );
+        if (!mounted || epoch != _radioEpoch || !_retryGate.isCurrent(load)) {
+          return false;
+        }
+        final taps = _pendingRadioSkips;
+        _pendingRadioSkips = 0;
+        next = _computeNextIndex();
+        if (next == null) {
+          logEvent('player', 'skip next endOfQueue autoQueue=true related=0');
+          return false;
+        }
+        if (!state.shuffle && taps > 1) {
+          next = min(next + taps - 1, state.queue.length - 1);
+        }
       }
-      if (!state.shuffle && taps > 1) {
-        next = min(next + taps - 1, state.queue.length - 1);
-      }
-    }
 
-    // Skip unavailable entries only on natural completion. Never wrap or
-    // fetch another radio page on failure, even if Repeat All is enabled.
-    final attempts = automatic && !state.shuffle ? 3 : 1;
-    int index = next;
-    for (var attempt = 0; attempt < attempts; attempt++) {
-      final expectedLoad = _retryGate.load + 1;
-      logEvent(
-        'player',
-        'skip next idx=$index/${state.queue.length} '
-            'id=${state.queue[index].id} automatic=$automatic attempt=${attempt + 1}',
-      );
-      state = state.copyWith(currentIndex: index, clearError: true);
-      await _loadAndPlayAtIndex(index);
-      if (!mounted || !_retryGate.isCurrent(expectedLoad) ||
-          state.errorMessage == null || state.shuffle ||
-          state.currentIndex + 1 >= state.queue.length) {
-        return;
+      if (!automatic) {
+        logEvent(
+          'player',
+          'skip next idx=$next/${state.queue.length} '
+              'id=${state.queue[next].id} automatic=false attempt=1',
+        );
+        state = state.copyWith(currentIndex: next, clearError: true);
+        await _loadAndPlayAtIndex(next);
+        return true;
       }
-      index = state.currentIndex + 1;
+
+      await _runAutomaticAdvance(
+        startIndex: next,
+        loadsUsedSoFar: 0,
+        triedTracks: Set<Track>.identity(),
+      );
+      return true;
+    } finally {
+      if (autoLoad != null && _autoAdvanceActiveLoad == autoLoad) {
+        _autoAdvanceActiveLoad = null;
+      }
     }
+  }
+
+  Future<void> _runAutomaticAdvance({
+    required int startIndex,
+    required int loadsUsedSoFar,
+    required Set<Track> triedTracks,
+    bool preferLocalCache = false,
+  }) async {
+    var index = startIndex;
+    var loadsUsed = loadsUsedSoFar;
+    var useLocalCache = preferLocalCache;
+    int? ownedLoad;
+
+    try {
+      while (loadsUsed < _maxAutomaticAdvanceLoads) {
+        if (!mounted) return;
+        if (index < 0 || index >= state.queue.length) return;
+        final target = state.queue[index];
+        triedTracks.add(target);
+        loadsUsed++;
+        final expectedLoad = _retryGate.load + 1;
+        ownedLoad = expectedLoad;
+        _autoAdvanceActiveLoad = expectedLoad;
+        logEvent(
+          'player',
+          'skip next idx=$index/${state.queue.length} '
+              'id=${target.id} automatic=true attempt=$loadsUsed',
+        );
+        state = state.copyWith(currentIndex: index, clearError: true);
+        final outcome = await _loadAndPlayAtIndex(
+          index,
+          allowLowQualityCache: useLocalCache,
+          clearIntentOnFailure: false,
+        );
+        if (!mounted || !_retryGate.isCurrent(expectedLoad)) return;
+
+        if (state.errorMessage == null) {
+          _autoAdvanceLoad = expectedLoad;
+          _autoAdvanceLoadsUsed = loadsUsed;
+          _autoAdvanceTriedTracks = triedTracks;
+          return;
+        }
+
+        if (!_audioHandler.playRequested) return;
+        if (loadsUsed >= _maxAutomaticAdvanceLoads) {
+          _audioHandler.playRequested = false;
+          return;
+        }
+
+        final nextTarget = await _pickNextAfterAutoFailure(
+          expectedLoad: expectedLoad,
+          failure: outcome.failure,
+          triedTracks: triedTracks,
+        );
+        if (!mounted || !_retryGate.isCurrent(expectedLoad)) return;
+        if (!_audioHandler.playRequested) return;
+        if (nextTarget == null) {
+          _audioHandler.playRequested = false;
+          return;
+        }
+        index = nextTarget.index;
+        useLocalCache = nextTarget.preferLocalCache;
+      }
+    } finally {
+      if (ownedLoad != null && _autoAdvanceActiveLoad == ownedLoad) {
+        _autoAdvanceActiveLoad = null;
+      }
+    }
+  }
+
+  Future<({int index, bool preferLocalCache})?> _pickNextAfterAutoFailure({
+    required int expectedLoad,
+    required StreamFailure? failure,
+    required Set<Track> triedTracks,
+  }) async {
+    if (_isConnectionFailure(failure)) {
+      final cachedIdx = await _findNextCachedIndex(
+        expectedLoad: expectedLoad,
+        wrap: state.shuffle || state.repeatMode == SenritsuRepeatMode.all,
+        excludeTracks: triedTracks,
+      );
+      if (cachedIdx == null) return null;
+      return (index: cachedIdx, preferLocalCache: true);
+    }
+    if (state.shuffle || state.currentIndex + 1 >= state.queue.length) {
+      return null;
+    }
+    return (index: state.currentIndex + 1, preferLocalCache: false);
+  }
+
+  static bool _isConnectionFailure(StreamFailure? failure) =>
+      failure == StreamFailure.refused ||
+      failure == StreamFailure.timedOut ||
+      failure == StreamFailure.noConnection;
+
+  /// Finds the next queue entry already cached on disk, re-resolving its live
+  /// index if the queue was edited during the async disk checks.
+  Future<int?> _findNextCachedIndex({
+    required int expectedLoad,
+    required bool wrap,
+    required Set<Track> excludeTracks,
+  }) async {
+    while (mounted && _retryGate.isCurrent(expectedLoad)) {
+      if (!_audioHandler.playRequested) return null;
+      final snapshot = state.queue;
+      final afterIndex = state.currentIndex;
+      if (snapshot.isEmpty || afterIndex < 0 || afterIndex >= snapshot.length) {
+        return null;
+      }
+      final lib = _ref.read(libraryControllerProvider);
+      final order = <Track>[
+        for (var i = afterIndex + 1; i < snapshot.length; i++) snapshot[i],
+        if (wrap)
+          for (var i = 0; i < afterIndex; i++) snapshot[i],
+      ];
+
+      Track? chosen;
+      for (final track in order) {
+        if (!mounted || !_retryGate.isCurrent(expectedLoad)) return null;
+        if (!_audioHandler.playRequested) return null;
+        if (excludeTracks.contains(track)) continue;
+        final vid = lib.videoIdFor(track);
+        if (vid == null || vid.isEmpty) continue;
+        if (await _audioHandler.isTrackCached(vid, allowLowQuality: true)) {
+          chosen = track;
+          break;
+        }
+      }
+
+      if (!mounted || !_retryGate.isCurrent(expectedLoad)) return null;
+      if (!_audioHandler.playRequested) return null;
+      if (chosen == null) return null;
+
+      var liveIdx = state.queue.indexOf(chosen);
+      if (liveIdx < 0) {
+        liveIdx = state.queue.indexWhere(
+          (t) => t.id == chosen!.id && !excludeTracks.contains(t),
+        );
+      }
+      if (liveIdx >= 0) return liveIdx;
+      excludeTracks.add(chosen);
+    }
+    return null;
   }
 
   Future<void> skipToPrevious() async {
@@ -1068,6 +1278,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       await seek(Duration.zero);
       return;
     }
+    _audioHandler.playRequested = true;
     final prevIdx = state.currentIndex > 0
         ? state.currentIndex - 1
         : (state.repeatMode == SenritsuRepeatMode.all ? state.queue.length - 1 : 0);
@@ -1114,6 +1325,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     final current = state.currentTrack;
     final newVideoId = alternateYtTrack.videoId;
     if (current == null || newVideoId == null) return;
+    _audioHandler.playRequested = true;
 
     await _ref
         .read(libraryControllerProvider.notifier)
@@ -1153,7 +1365,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         'completed id=${state.currentTrack?.id ?? 'none'} next=repeatOne',
       );
       await seek(Duration.zero);
-      await _audioHandler.play();
+      if (mounted && _audioHandler.playRequested) {
+        await _audioHandler.play();
+      }
       return;
     }
     logEvent(
@@ -1166,15 +1380,21 @@ class PlayerController extends StateNotifier<PlayerUiState> {
 
   int? _computeNextIndex() => _nextPlanner.nextIndex(state);
 
-  Future<void> _loadAndPlayAtIndex(
+  Future<({bool ok, StreamFailure? failure})> _loadAndPlayAtIndex(
     int index, {
     Duration? seekAfterOpen,
     Duration startAt = Duration.zero,
     bool fromPendingRestore = false,
+    bool allowLowQualityCache = false,
+    bool clearIntentOnFailure = true,
   }) async {
-    if (index < 0 || index >= state.queue.length) return;
+    if (index < 0 || index >= state.queue.length) {
+      return (ok: false, failure: null);
+    }
     final rawTrack = state.queue[index];
     _retryGate.beginLoad();
+    _autoAdvanceLoad = null;
+    _heardSoundOnCurrentLoad = false;
     _pendingRadioSkips = 0;
     _audioHandler.onPlayIdle = _resumeSelection;
     final load = _retryGate.load;
@@ -1188,7 +1408,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     if (!fromPendingRestore) {
       _pendingRestorePosition = null;
     }
-    _preResolvedForTrackId = null;
+    _resetPreResolve();
     _nextPlanner.invalidate();
 
     final initialPos = startAt > Duration.zero ? startAt : Duration.zero;
@@ -1221,26 +1441,54 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       return true;
     }
 
+    ({bool ok, StreamFailure? failure}) failLoad(
+      String msg, {
+      StreamFailure? failure,
+      bool resetPlayerFlags = false,
+    }) {
+      if (clearIntentOnFailure) {
+        _audioHandler.playRequested = false;
+      }
+      state = state.copyWith(
+        isPlaying: resetPlayerFlags ? false : null,
+        isBuffering: resetPlayerFlags ? false : null,
+        isResolving: false,
+        errorMessage: msg,
+      );
+      return (ok: false, failure: failure);
+    }
+
     try {
       if (_audioHandler.player.state.playing) {
-        await _audioHandler.pause();
-        if (!isCurrent()) return;
+        await _audioHandler.pauseForLoad();
+        if (!isCurrent()) {
+          return (ok: false, failure: null);
+        }
       }
       final lib = _ref.read(libraryControllerProvider);
       // Manual override, known match, or a Spotify -> YouTube search.
-      final resolvedTrack = await _ref
-          .read(libraryControllerProvider.notifier)
-          .withVideoId(rawTrack);
-      if (!isCurrent()) return;
+      final Track resolvedTrack;
+      try {
+        resolvedTrack = await _ref
+            .read(libraryControllerProvider.notifier)
+            .withVideoId(rawTrack)
+            .timeout(_innerTube.lookupLimit);
+      } on TimeoutException {
+        if (!isCurrent()) {
+          return (ok: false, failure: StreamFailure.timedOut);
+        }
+        final msg = playbackFailureMessage(StreamFailure.timedOut);
+        logEvent('player', 'error load=#$load reason=timedOut msg=$msg');
+        return failLoad(msg, failure: StreamFailure.timedOut);
+      }
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
 
       if (resolvedTrack.videoId == null) {
         final msg = 'No audio source found for "${rawTrack.title}".';
         logEvent('player', 'error load=#$load msg=$msg');
-        state = state.copyWith(
-          isResolving: false,
-          errorMessage: msg,
-        );
-        return;
+        return failLoad(msg);
       }
       if (rawTrack.videoId == null) {
         logEvent(
@@ -1259,7 +1507,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       _maybeTopUpRadio(resolvedTrack.videoId!, epoch: _radioEpoch);
 
       final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
 
       Future<void> finishOpen() async {
         if (seekAfterOpen != null && seekAfterOpen > Duration.zero) {
@@ -1269,6 +1519,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           state = state.copyWith(position: seekAfterOpen);
           _saveSession();
         }
+        await _audioHandler.syncPlaybackToIntent();
+        if (!isCurrent()) return;
         if (state.errorMessage == null) _audioHandler.onPlayIdle = null;
         if (!_retryGate.retrying) state = state.copyWith(isResolving: false);
         logEvent(
@@ -1284,7 +1536,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       // Fast-path: if already downloaded in local cache, play instantly with 0 network!
       final playedCached = await _audioHandler.playFromCacheIfAvailable(
         resolvedTrack,
-        allowLowQuality: dataSaver,
+        allowLowQuality: dataSaver || allowLowQualityCache,
         startAt: currentStartAt(),
         beforeOpen: beforeOpen,
       );
@@ -1296,11 +1548,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           'load #$load served path=$bucket vid=${resolvedTrack.videoId} '
               'dataSaver=$dataSaver',
         );
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          return (ok: false, failure: null);
+        }
         await finishOpen();
-        return;
+        return (ok: true, failure: null);
       }
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
 
       ResolvedAudioStream? resolvedStream;
       Object? resolveError;
@@ -1313,7 +1569,9 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       } catch (e) {
         resolveError = e;
       }
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
 
       if (resolvedStream == null) {
         final why =
@@ -1334,26 +1592,30 @@ class PlayerController extends StateNotifier<PlayerUiState> {
             'load #$load resolve failed ($why) fallback=$bucket '
                 'vid=${resolvedTrack.videoId}',
           );
-          if (!isCurrent()) return;
+          if (!isCurrent()) {
+            return (ok: false, failure: null);
+          }
           await finishOpen();
-          return;
+          return (ok: true, failure: null);
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          return (ok: false, failure: null);
+        }
         logEvent(
           'player',
           'load #$load resolve failed ($why) fallback=none '
               'vid=${resolvedTrack.videoId}',
         );
-        final msg = resolveError != null
-            ? playbackFailureMessage(null)
-            : 'No audio-only stream for this track. Check your connection, '
-                'or turn on Video Fallback in Settings.';
-        logEvent('player', 'error load=#$load msg=${sanitizeLogError(msg)}');
-        state = state.copyWith(
-          isResolving: false,
-          errorMessage: msg,
+        final failure = resolveError != null
+            ? null
+            : _innerTube.lookupFailureFor(resolvedTrack.videoId!);
+        final msg = playbackFailureMessage(failure);
+        logEvent(
+          'player',
+          'error load=#$load reason=${failure?.name ?? 'none'} '
+              'msg=${sanitizeLogError(msg)}',
         );
-        return;
+        return failLoad(msg, failure: failure);
       }
 
       logEvent(
@@ -1370,10 +1632,15 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         startAt: currentStartAt(),
         beforeOpen: beforeOpen,
       );
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
       await finishOpen();
+      return (ok: true, failure: null);
     } catch (e) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        return (ok: false, failure: null);
+      }
       _audioHandler.onPlayIdle = _resumeSelection;
       _audioHandler.lastRawError = '$e';
       final msg = playbackFailureMessage(null);
@@ -1381,12 +1648,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         'player',
         'error load=#$load msg=$msg raw=${sanitizeLogError(e)}',
       );
-      state = state.copyWith(
-        isPlaying: false,
-        isBuffering: false,
-        isResolving: false,
-        errorMessage: msg,
-      );
+      return failLoad(msg, resetPlayerFlags: true);
     }
   }
 
@@ -1394,7 +1656,8 @@ class PlayerController extends StateNotifier<PlayerUiState> {
   static String playbackFailureMessage(StreamFailure? reason) {
     final why = switch (reason) {
       StreamFailure.expired => 'stream expired',
-      StreamFailure.refused => 'source refused the request',
+      StreamFailure.refused => 'YouTube refused it, try again or switch networks',
+      StreamFailure.unavailable => 'not available on YouTube',
       StreamFailure.noConnection => 'no connection',
       StreamFailure.timedOut => 'connection timed out',
       StreamFailure.fileMissing => 'saved file not found',
@@ -1439,6 +1702,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
     );
     state = state.copyWith(isResolving: true, clearError: true);
     var reopened = false;
+    var lookupFailed = false;
     var reopenedVia = 'none';
     try {
       // One failure arrives as several mpv lines plus maybe a proxy report,
@@ -1451,7 +1715,6 @@ class PlayerController extends StateNotifier<PlayerUiState> {
           track,
           allowLowQuality: dataSaver,
           startAt: from,
-          play: _audioHandler.playRequested,
           beforeOpen: beforeOpen,
         );
         if (reopened) {
@@ -1472,11 +1735,12 @@ class PlayerController extends StateNotifier<PlayerUiState> {
             httpHeaders: stream.headers,
             lowQuality: stream.lowQuality,
             startAt: from,
-            play: _audioHandler.playRequested,
             beforeOpen: beforeOpen,
           );
           reopened = true;
           reopenedVia = 'stream(${stream.lowQuality ? 'saver' : 'normal'})';
+        } else {
+          lookupFailed = true;
         }
       }
     } catch (e) {
@@ -1501,15 +1765,22 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       state = state.copyWith(isResolving: false);
     } else {
       logEvent('player', 'retry failed load=#$load vid=$videoId');
-      _showPlaybackFailure(videoId);
+      _showPlaybackFailure(videoId, lookupFailed: lookupFailed);
     }
   }
 
-  void _showPlaybackFailure(String? videoId) {
+  void _showPlaybackFailure(
+    String? videoId, {
+    bool lookupFailed = false,
+  }) {
     if (!mounted) return;
     _audioHandler.onPlayIdle = _resumeSelection;
-    final reason =
-        videoId == null ? null : _audioHandler.streamFailureFor(videoId);
+    final reason = videoId == null
+        ? null
+        : lookupFailed
+            ? (_innerTube.lookupFailureFor(videoId) ??
+                _audioHandler.streamFailureFor(videoId))
+            : _audioHandler.streamFailureFor(videoId);
     final msg = playbackFailureMessage(reason);
     logEvent(
       'player',
@@ -1521,37 +1792,140 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       isResolving: false,
       errorMessage: msg,
     );
+
+    final load = _retryGate.load;
+    final canContinueAuto = _autoAdvanceLoad == load &&
+        !_heardSoundOnCurrentLoad &&
+        _audioHandler.playRequested &&
+        _autoAdvanceLoadsUsed < _maxAutomaticAdvanceLoads;
+    if (canContinueAuto) {
+      final loadsUsed = _autoAdvanceLoadsUsed;
+      final tried = _autoAdvanceTriedTracks;
+      _autoAdvanceLoad = null;
+      unawaited(
+        _continueAutomaticAdvanceAfterOpenFailure(
+          expectedLoad: load,
+          failure: reason,
+          loadsUsed: loadsUsed,
+          triedTracks: tried,
+        ),
+      );
+      return;
+    }
+    _autoAdvanceLoad = null;
+    _audioHandler.playRequested = false;
+  }
+
+  Future<void> _continueAutomaticAdvanceAfterOpenFailure({
+    required int expectedLoad,
+    required StreamFailure? failure,
+    required int loadsUsed,
+    required Set<Track> triedTracks,
+  }) async {
+    _autoAdvanceActiveLoad = expectedLoad;
+    try {
+      final nextTarget = await _pickNextAfterAutoFailure(
+        expectedLoad: expectedLoad,
+        failure: failure,
+        triedTracks: triedTracks,
+      );
+      if (!mounted || !_retryGate.isCurrent(expectedLoad)) return;
+      if (!_audioHandler.playRequested) return;
+      if (nextTarget == null) {
+        _audioHandler.playRequested = false;
+        return;
+      }
+      await _runAutomaticAdvance(
+        startIndex: nextTarget.index,
+        loadsUsedSoFar: loadsUsed,
+        triedTracks: triedTracks,
+        preferLocalCache: nextTarget.preferLocalCache,
+      );
+    } finally {
+      if (_autoAdvanceActiveLoad == expectedLoad) {
+        _autoAdvanceActiveLoad = null;
+      }
+    }
   }
 
   /// Crucial for iOS Background Playback:
-  /// Pre-resolves the next track's YouTube stream URL at 65% playback so
-  /// switching tracks while locked is instant and never triggers iOS suspension.
+  /// Starts pre-resolving the next track at 50% playback and retries every
+  /// [preResolveRetryDelay] while playing after connection/refusal failures.
   void _maybePreResolveNextTrack(Duration pos) {
     final current = state.currentTrack;
     final dur = state.duration;
     if (current == null || dur.inSeconds < 10) return;
-    if (_preResolvedForTrackId == current.id) return;
+    if (state.repeatMode == SenritsuRepeatMode.one) return;
+    if (!state.isPlaying) return;
+    if (pos.inMilliseconds / dur.inMilliseconds < 0.50) return;
+    if (_preResolveInFlight) return;
 
-    if (pos.inMilliseconds / dur.inMilliseconds >= 0.65) {
+    if (_preResolvedForTrackId != current.id) {
       _preResolvedForTrackId = current.id;
-      unawaited(_preResolveUpcoming());
+      _preResolveDone = false;
+      _preResolveRetryAfter = null;
+      _preResolveAttempts = 0;
+    }
+    if (_preResolveDone || _preResolveAttempts >= _maxPreResolvesPerSong) {
+      return;
+    }
+    final retryAfter = _preResolveRetryAfter;
+    if (retryAfter != null && DateTime.now().isBefore(retryAfter)) return;
+
+    _preResolveInFlight = true;
+    _preResolveAttempts++;
+    final epoch = _preResolveEpoch;
+    final trackId = current.id;
+    unawaited(_runPreResolveAttempt(epoch: epoch, trackId: trackId));
+  }
+
+  Future<void> _runPreResolveAttempt({
+    required int epoch,
+    required String trackId,
+  }) async {
+    StreamFailure? failure;
+    try {
+      failure = await _preResolveUpcoming();
+    } catch (_) {
+      failure = null;
+    } finally {
+      _preResolveInFlight = false;
+    }
+    if (!mounted ||
+        epoch != _preResolveEpoch ||
+        state.currentTrack?.id != trackId) {
+      return;
+    }
+    if (_isConnectionFailure(failure)) {
+      _preResolveDone = false;
+      _preResolveRetryAfter = DateTime.now().add(preResolveRetryDelay);
+    } else {
+      _preResolveDone = true;
+      _preResolveRetryAfter = null;
     }
   }
 
-  Future<void> _preResolveUpcoming() async {
+  Future<StreamFailure?> _preResolveUpcoming() async {
     final nextIdx = _computeNextIndex();
     final queued = nextIdx == null ? null : state.queue[nextIdx];
     final lib = _ref.read(libraryControllerProvider);
     final dataSaver = await _ref.read(dataSaverPolicyProvider).isActive();
-    if (!mounted) return;
+    if (!mounted) return null;
     if (nextIdx != null && queued != null) {
-      final nextTrack = await _ref
-          .read(libraryControllerProvider.notifier)
-          .withVideoId(queued);
+      final Track nextTrack;
+      try {
+        nextTrack = await _ref
+            .read(libraryControllerProvider.notifier)
+            .withVideoId(queued)
+            .timeout(_innerTube.lookupLimit);
+      } on TimeoutException {
+        logEvent('player', 'preResolve skip reason=matchTimedOut id=${queued.id}');
+        return StreamFailure.timedOut;
+      }
       final vid = nextTrack.videoId;
       if (vid == null) {
         logEvent('player', 'preResolve skip reason=noVideoId id=${queued.id}');
-        return;
+        return null;
       }
       if (queued.videoId == null &&
           mounted &&
@@ -1562,8 +1936,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         state = state.copyWith(queue: q);
         _saveSession();
       }
-      await _preResolveUnlessCached(vid, lib.pipedInstances, dataSaver);
-      return;
+      return _preResolveUnlessCached(vid, lib.pipedInstances, dataSaver);
     }
 
     // Append and pre-warm Up Next radio once approaching the end of the queue.
@@ -1577,20 +1950,24 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         targetCount: _refillRadioCount,
         enableRadio: true,
       );
-      if (!mounted || epoch != _radioEpoch) return;
+      if (!mounted || epoch != _radioEpoch) return null;
       final filledIdx = _computeNextIndex();
       final upcoming = filledIdx == null ? null : state.queue[filledIdx];
       if (upcoming?.videoId != null) {
-        await _preResolveUnlessCached(
+        return _preResolveUnlessCached(
           upcoming!.videoId!,
           lib.pipedInstances,
           dataSaver,
         );
       }
+      if (_lastRadioFillFailed) {
+        return StreamFailure.noConnection;
+      }
     }
+    return null;
   }
 
-  Future<void> _preResolveUnlessCached(
+  Future<StreamFailure?> _preResolveUnlessCached(
     String videoId,
     List<String> pipedInstances,
     bool dataSaver,
@@ -1600,7 +1977,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
         'player',
         'preResolve skip reason=cached vid=$videoId dataSaver=$dataSaver',
       );
-      return;
+      return null;
     }
     logEvent('player', 'preResolve start vid=$videoId dataSaver=$dataSaver');
     await _innerTube.preResolve(
@@ -1609,6 +1986,7 @@ class PlayerController extends StateNotifier<PlayerUiState> {
       lowQuality: dataSaver,
     );
     logEvent('player', 'preResolve done vid=$videoId dataSaver=$dataSaver');
+    return _innerTube.lookupFailureFor(videoId);
   }
 
   void _loadUiExtras(Track track) {

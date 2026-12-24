@@ -637,7 +637,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ),
 
-            // 5. More (Audio Engine removed; PoToken & Piped moved to Advanced)
+            // 5. More (Piped moved to Advanced)
             const InsetGroupLabel('More'),
             InsetGroupCard(
               child: Column(
@@ -685,7 +685,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       color: c.accentSky,
                     ),
                     title: 'Advanced',
-                    subtitle: 'PoToken reset & Piped fallback',
+                    subtitle: 'Piped fallback',
                     trailing: Icon(
                       ReiconIcons.chevronRight,
                       size: 16,
@@ -1182,9 +1182,9 @@ Future<void> _showPipedInstancesDialog(
       actions: [
         TextButton(
           onPressed: () {
-            ctrl.text = AppConstants.defaultPipedInstances.join('\n');
+            ctrl.clear();
           },
-          child: const Text('Reset Defaults'),
+          child: const Text('Clear'),
         ),
         FilledButton(
           onPressed: () {
@@ -1201,7 +1201,7 @@ Future<void> _showPipedInstancesDialog(
 }
 
 /// Secondary screen housing rare playback fallback controls so primary Settings
-/// stays scannable while keeping PoToken reset and Piped URL overrides reachable.
+/// stays scannable while keeping Piped URL overrides reachable.
 class _AdvancedSettingsScreen extends ConsumerStatefulWidget {
   const _AdvancedSettingsScreen();
 
@@ -1221,7 +1221,6 @@ class _AdvancedSettingsScreenState
     final hasTrack = ref.watch(
       playerControllerProvider.select((s) => s.currentTrack != null),
     );
-    final hasPoToken = ref.read(innerTubeServiceProvider).hasActivePoToken;
 
     return Scaffold(
       backgroundColor: c.baseBg,
@@ -1254,53 +1253,21 @@ class _AdvancedSettingsScreenState
                 padding: EdgeInsets.fromLTRB(14, 8, 14, 7),
               ),
               InsetGroupCard(
-                child: Column(
-                  children: [
-                    _SettingsRow(
-                      leading: Icon(
-                        ReiconIcons.sparkles,
-                        size: 18,
-                        color: c.accentPrimary,
-                      ),
-                      title: 'Anonymous PoToken (Anti-403)',
-                      subtitle: hasPoToken
-                          ? 'Active · Incognito WebView, no sign-in'
-                          : 'Generated on play · No Google account risk',
-                      trailing: _InlineAction(
-                        label: 'Reset',
-                        onTap: () {
-                          ref
-                              .read(innerTubeServiceProvider)
-                              .invalidatePoToken();
-                          setState(() {});
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'PoToken reset. A new one will be made on next play.',
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const InsetGroupDivider(),
-                    _SettingsRow(
-                      leading: Icon(
-                        ReiconIcons.server,
-                        size: 17.5,
-                        color: c.accentSky,
-                      ),
-                      title: 'Piped Fallback Instances',
-                      subtitle:
-                          '$pipedCount active instance${pipedCount == 1 ? '' : 's'}',
-                      trailing: Icon(
-                        ReiconIcons.chevronRight,
-                        size: 16,
-                        color: c.inkMuted,
-                      ),
-                      onTap: () => _showPipedInstancesDialog(context, ref),
-                    ),
-                  ],
+                child: _SettingsRow(
+                  leading: Icon(
+                    ReiconIcons.server,
+                    size: 17.5,
+                    color: c.accentSky,
+                  ),
+                  title: 'Piped Fallback Instances',
+                  subtitle:
+                      '$pipedCount active instance${pipedCount == 1 ? '' : 's'}',
+                  trailing: Icon(
+                    ReiconIcons.chevronRight,
+                    size: 16,
+                    color: c.inkMuted,
+                  ),
+                  onTap: () => _showPipedInstancesDialog(context, ref),
                 ),
               ),
               Padding(

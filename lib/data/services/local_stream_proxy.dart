@@ -6,8 +6,15 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/app_log.dart';
 import 'audio_range.dart';
 
-/// Why the proxy could not serve a track, as far as it knows.
-enum StreamFailure { expired, refused, noConnection, timedOut, fileMissing }
+/// Why a track could not be resolved or served, as far as the app knows.
+enum StreamFailure {
+  expired,
+  refused,
+  unavailable,
+  noConnection,
+  timedOut,
+  fileMissing,
+}
 
 class _DownloadJob {
   final String videoId;

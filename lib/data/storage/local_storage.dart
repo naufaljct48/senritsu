@@ -130,7 +130,14 @@ class LocalStorage {
   static const _keyYtMusicCookie = 'yt_music_cookie';
   static const _keyYtMusicAccountName = 'yt_music_account_name';
   static const _keyYtMusicVisitorData = 'yt_music_visitor_data';
+  static const _keyPlayerVisitorData = 'player_visitor_data';
   static const _keyPipedInstances = 'piped_instances';
+
+  static const List<String> _legacyDefaultPipedInstances = [
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+    'https://api.piped.private.coffee',
+  ];
   static const _keyLikedTracks = 'liked_tracks';
   static const _keyRecentTracks = 'recent_tracks';
   static const _keySearchHistory = 'search_history';
@@ -273,12 +280,39 @@ class LocalStorage {
     }
   }
 
+  Future<String?> getPlayerVisitorData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final value = _value<String>(prefs, _keyPlayerVisitorData);
+    return value != null && value.isNotEmpty ? value : null;
+  }
+
+  Future<void> setPlayerVisitorData(String? visitorData) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cleaned = visitorData?.trim();
+    if (cleaned == null || cleaned.isEmpty) {
+      await prefs.remove(_keyPlayerVisitorData);
+    } else {
+      await prefs.setString(_keyPlayerVisitorData, cleaned);
+    }
+  }
+
+  static bool _isLegacyDefaultPiped(List<String> urls) {
+    if (urls.length != _legacyDefaultPipedInstances.length) return false;
+    for (var i = 0; i < urls.length; i++) {
+      if (urls[i] != _legacyDefaultPipedInstances[i]) return false;
+    }
+    return true;
+  }
+
   Future<List<String>> getPipedInstances() async {
     final prefs = await SharedPreferences.getInstance();
     final values = prefs.get(_keyPipedInstances);
-    return values is List && values.every((e) => e is String)
-        ? values.cast<String>().toList()
-        : AppConstants.defaultPipedInstances;
+    if (values is List && values.every((e) => e is String)) {
+      final list = values.cast<String>().toList();
+      if (_isLegacyDefaultPiped(list)) return const [];
+      return list;
+    }
+    return AppConstants.defaultPipedInstances;
   }
 
   Future<void> setPipedInstances(List<String> urls) async {

@@ -11,12 +11,12 @@
 - **iOS Background Playback (Priority #1):**
   - `audio_service` (`BaseAudioHandler`) + `audio_session` (`AVAudioSessionCategory.playback`).
   - `ios/Runner/Info.plist`: `UIBackgroundModes` → `audio`, plus `NSPhotoLibraryUsageDescription` (for custom background picker).
-  - **Pre-resolve Next Track:** Automatically resolves the next queued track's audio stream URL at ~75% playback so track transitions stay gapless when the iPhone screen is locked (prevents iOS background suspension).
+  - **Pre-resolve Next Track:** Automatically resolves the next queued track's audio stream URL from half of the song, repeated while it cannot be found, so track transitions stay gapless when the iPhone screen is locked (prevents iOS background suspension).
   - Lock Screen / Control Center Now Playing artwork, seek bar, AirPods tap controls, auto-pause on headphone disconnect or phone call.
 - **Audio Stream Fallback Chain (Anti-Broken Pure Client):**
-  1. InnerTube `/player` (`ANDROID_VR` / `IOS` client context)
-  2. `youtube_explode_dart` highest-bitrate audio-only stream
-  3. User-editable Piped public instances (configurable in Settings without rebuilding `.ipa`)
+  1. InnerTube `/player` (`VISIONOS` client context over IPv6-first / IPv4 routes, renewing connections on turned-away addresses, rotating anonymous visitor ids on cut-off streams, saving the working id, bounded by a 15-second lookup limit)
+  2. `youtube_explode_dart` ANDROID fallback (opt-in only, when Video Fallback is turned on in Settings)
+  3. User-configured Piped instances (empty by default; editable in Settings without rebuilding `.ipa`)
 - **Metadata & Search (YT Music + Spotify Unified):**
   - **YT Music:** InnerTube API (`music.youtube.com/youtubei/v1/search`, `/browse`, `/next`) + `youtube_explode_dart`.
   - **Spotify:** Web Player `sp_dc` cookie exchange (for personal playlists, liked songs, catalog search, ISRC) + public Spotify track/playlist URL paste support.

@@ -145,7 +145,7 @@ Keep `release.jks` and its passwords somewhere safe outside the repo.
 Senritsu has no server of its own. Everything runs on the device.
 
 - **Audio engine:** [`media_kit`](https://pub.dev/packages/media_kit) (libmpv), with [`audio_service`](https://pub.dev/packages/audio_service) and `audio_session` for background audio and system controls.
-- **Finding a stream:** the app asks YouTube for an audio-only stream and tries, in order, the InnerTube `VISIONOS` client, `youtube_explode_dart`, InnerTube iOS with a PO Token, and the Piped instances listed in Settings. A stream is used only if it can be read to the end.
+- **Finding a stream:** the app asks YouTube for an audio-only stream via the InnerTube `VISIONOS` client, preferring IPv6 over IPv4, renewing connections when an address is turned away, and rotating anonymous visitor ids when a stream is cut off (keeping the last working id) within a 15-second limit. Optional fallbacks are `youtube_explode_dart` ANDROID (only when Video Fallback is enabled in Settings) and any Piped instances the user adds in Settings. A stream is used only if it can be read to the end.
 - **Local proxy:** audio is downloaded once into a cache file and served to the player from `127.0.0.1`. That file is what makes seeking instant and replays free.
 - **Spotify:** metadata, playlists and search come from the Spotify web player session. No audio is taken from Spotify.
 - **Visuals:** a GLSL fragment shader (`shaders/fluid_mesh.frag`) on Flutter's Impeller renderer.

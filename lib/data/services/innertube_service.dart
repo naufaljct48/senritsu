@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -8,8 +9,9 @@ import '../../core/constants/app_constants.dart';
 import '../models/lyric_line.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
+import 'local_stream_proxy.dart';
 import 'network_type.dart';
-import 'potoken_webview_resolver.dart';
+import 'player_route.dart';
 import 'stream_selection.dart';
 
 class HomeShelf {
@@ -60,32 +62,66 @@ class _CachedStream {
   bool get isValid => DateTime.now().isBefore(expiresAt);
 }
 
-/// Pure-client YouTube Music InnerTube & Multi-Tier Audio Stream Resolver.
+class _LookupRunState {
+  bool expired = false;
+  bool sawRefusal = false;
+  StreamFailure? primaryFailure;
+}
+
+/// Pure-client YouTube Music InnerTube & Audio Stream Resolver.
 ///
 /// Features:
 /// - YT Music `WEB_REMIX` Songs search (with `youtube_explode_dart` fallback)
 /// - YT Music `next` Up-Next / Radio recommendations
-/// - 4-tier audio stream resolver (`ANDROID_VR` -> `IOS` -> `youtube_explode_dart` -> Piped)
+/// - Audio stream resolver (`VISIONOS` over IPv6-first / IPv4 routes with
+///   connection renewal and visitor-id rotation -> optional `youtube_explode_dart`
+///   when Video Fallback is on -> user-configured Piped)
 /// - 4-hour in-memory URL cache so pre-resolved background transitions are instant
 class InnerTubeService {
+  static const int maxVisionOsQuestionsPlay = 12;
+  static const int maxVisionOsQuestionsPreResolve = 8;
+
   final Dio _dio;
   final YoutubeExplode _yt;
-  final PoTokenWebViewResolver _poTokenResolver;
+  final List<PlayerRoute> _playerRoutes;
+  final bool _ownsPlayerRoutes;
+  final Future<String?> Function()? _loadPlayerVisitor;
+  final Future<void> Function(String? visitorData)? _savePlayerVisitor;
+  final Duration _lookupLimit;
+
   /// Keyed by [_cacheKey] so saver and normal URLs never mix.
   final Map<String, _CachedStream> _streamCache = {};
-  /// Last failed resolve per videoId; only [preResolve] consults it.
+  /// Last non-retryable failed resolve per videoId (`unavailable` / unknown);
+  /// only [preResolve] consults it.
   final Map<String, DateTime> _failedAt = {};
+  final Map<String, StreamFailure> _lookupFailures = {};
   static const _failureMemory = Duration(minutes: 10);
 
-  /// User setting. When true, a track with no working audio-only stream may
-  /// play from the muxed (audio + 360p video) file instead of failing.
+  /// User setting. When true, a track with no working VISIONOS audio-only
+  /// stream may fall back to youtube_explode ANDROID (audio-only or muxed).
   bool allowVideoFallback = false;
   String? _visitorData;
   /// Anonymous visitor id for the VISIONOS player request; kept apart from
   /// [_visitorData], which may belong to the signed-in YT Music session.
   String? _playerVisitorData;
+  String? _savedPlayerVisitorData;
+  /// Visitor id and song that already delivered a full-length stream in this
+  /// app session, used to distinguish a dead id from one broken song.
+  String? _provenVisitorId;
+  String? _provenVisitorVideoId;
+  /// Last route that delivered a song in this app session (memory only).
+  PlayerRoute? _preferredRoute;
+  static const Duration _routeUnreachableCooldown = Duration(minutes: 2);
+  final Map<PlayerRoute, DateTime> _routeCooldownUntil = {};
+  bool _playerVisitorLoaded = false;
+  Future<void>? _playerVisitorLoadFuture;
   String? _authCookie;
   String? _sapisid;
+
+  Duration get lookupLimit => _lookupLimit;
+
+  /// Why the last stream lookup for [videoId] returned null; cleared on success.
+  StreamFailure? lookupFailureFor(String videoId) => _lookupFailures[videoId];
 
   bool get isAuthenticated =>
       _authCookie != null && _authCookie!.isNotEmpty && _sapisid != null;
@@ -152,7 +188,10 @@ class InnerTubeService {
   InnerTubeService({
     Dio? dio,
     YoutubeExplode? yt,
-    PoTokenWebViewResolver? poTokenResolver,
+    List<PlayerRoute>? playerRoutes,
+    this._loadPlayerVisitor,
+    this._savePlayerVisitor,
+    this._lookupLimit = const Duration(seconds: 15),
   })  : _dio = dio ??
             Dio(
               BaseOptions(
@@ -161,10 +200,12 @@ class InnerTubeService {
               ),
             ),
         _yt = yt ?? YoutubeExplode(),
-        _poTokenResolver = poTokenResolver ?? PoTokenWebViewResolver();
-
-  bool get hasActivePoToken => _poTokenResolver.hasValidToken;
-  void invalidatePoToken() => _poTokenResolver.invalidate();
+        _ownsPlayerRoutes = playerRoutes == null && dio == null,
+        _playerRoutes = playerRoutes != null && playerRoutes.isNotEmpty
+            ? List<PlayerRoute>.unmodifiable(playerRoutes)
+            : dio != null
+                ? [PlayerRoute.fixed('default', dio)]
+                : defaultPlayerRoutes();
 
   /// Search songs on YouTube Music (Songs filter), falling back to youtube_explode_dart.
   Future<List<Track>> searchSongs(String query, {int limit = 18}) async {
@@ -684,19 +725,18 @@ class InnerTubeService {
 
   /// Resolves a full-length playable audio stream with 4-hour caching.
   ///
-  /// Audio-only by default: unless [allowVideoFallback] is on, a muxed
-  /// (audio + video) stream is never returned, so a track with no working
-  /// audio-only stream fails instead of downloading video. Each candidate must
-  /// pass the start + near-EOF probe so 1-minute capped streams are never
-  /// accepted. [lowQuality] (data saver) orders candidates by bitrate
-  /// ascending from ~45 kbps instead of best-first.
-  /// 0. InnerTube VISIONOS (audio-only without a PO Token).
-  /// 1. youtube_explode manifest ([streamClients]).
-  /// 2. InnerTube IOS (cached PoToken if any).
-  /// 3. Fresh PoToken minted via WebView (never from [preResolve]).
-  /// 4. Piped instances.
+  /// Audio-only by default: unless [allowVideoFallback] is on, `youtube_explode`
+  /// ANDROID (and muxed video streams) are not used. Each candidate must pass
+  /// the start + near-EOF probe so capped streams are never accepted.
+  /// [lowQuality] (data saver) orders candidates by bitrate ascending from
+  /// ~45 kbps instead of best-first.
+  /// 1. InnerTube VISIONOS (IPv6-first / IPv4 routes, renewing refused
+  ///    connections and rotating visitor ids when an id is cut off).
+  /// 2. youtube_explode ANDROID (only when [allowVideoFallback] is on).
+  /// 3. User-configured Piped instances (empty by default).
   ///
-  /// Ignores the failure memory: a play-time request always runs the full chain.
+  /// Ignores the failure memory: a play-time request always runs the chain
+  /// within [lookupLimit].
   Future<ResolvedAudioStream?> resolveAudioStream(
     String videoId, {
     List<String> pipedInstances = AppConstants.defaultPipedInstances,
@@ -708,7 +748,7 @@ class InnerTubeService {
         pipedInstances: pipedInstances,
         forceRefresh: forceRefresh,
         lowQuality: lowQuality,
-        allowPoTokenMint: true,
+        mode: 'play',
       );
 
   Future<ResolvedAudioStream?> _resolve(
@@ -716,10 +756,9 @@ class InnerTubeService {
     required List<String> pipedInstances,
     required bool forceRefresh,
     required bool lowQuality,
-    required bool allowPoTokenMint,
+    required String mode,
   }) async {
     final key = _cacheKey(videoId, lowQuality);
-    final mode = allowPoTokenMint ? 'play' : 'preResolve';
     final quality = lowQuality ? 'saver' : 'normal';
     // Fire off-path so network detection never adds an await before stream resolution.
     unawaited(
@@ -738,6 +777,7 @@ class InnerTubeService {
     } else {
       final cached = _streamCache[key];
       if (cached != null && cached.isValid) {
+        _lookupFailures.remove(videoId);
         logEvent(
           'resolve',
           'cache hit vid=$videoId quality=$quality mode=$mode '
@@ -753,23 +793,130 @@ class InnerTubeService {
       'start vid=$videoId quality=$quality mode=$mode forceRefresh=$forceRefresh',
     );
 
-    ResolvedAudioStream? resolved = await _resolveViaVisionOs(
-      videoId,
-      lowQuality: lowQuality,
+    final run = _LookupRunState();
+    final completer = Completer<ResolvedAudioStream?>();
+    Timer? timer;
+
+    void finish(ResolvedAudioStream? stream, StreamFailure? failure) {
+      timer?.cancel();
+      timer = null;
+      final now = DateTime.now();
+      if (stream != null) {
+        _failedAt.remove(videoId);
+        _lookupFailures.remove(videoId);
+        _streamCache[key] = _CachedStream(
+          stream,
+          now.add(const Duration(hours: 4)),
+        );
+      }
+      if (!completer.isCompleted) {
+        var result = stream;
+        var fromCache = false;
+        if (result == null) {
+          final cached = _streamCache[key];
+          if (cached != null && cached.isValid) {
+            result = cached.stream;
+            fromCache = true;
+            _failedAt.remove(videoId);
+            _lookupFailures.remove(videoId);
+          } else {
+            // Only skip preResolve for 10 min on song-level / unknown failures.
+            if (failure == null || failure == StreamFailure.unavailable) {
+              _failedAt
+                ..removeWhere((_, t) => now.difference(t) > _failureMemory)
+                ..[videoId] = now;
+            } else {
+              _failedAt.remove(videoId);
+            }
+            if (failure != null) {
+              _lookupFailures[videoId] = failure;
+            } else {
+              _lookupFailures.remove(videoId);
+            }
+          }
+        }
+        logEvent(
+          'resolve',
+          'done vid=$videoId quality=$quality mode=$mode '
+              'ok=${result != null}'
+              '${fromCache ? ' fromCache=true' : ''}'
+              '${result == null && failure != null ? ' reason=${failure.name}' : ''} '
+              'ms=${sw.elapsedMilliseconds}',
+        );
+        completer.complete(result);
+      }
+    }
+
+    timer = Timer(_lookupLimit, () {
+      run.expired = true;
+      final failure = run.primaryFailure ??
+          (run.sawRefusal ? StreamFailure.refused : StreamFailure.timedOut);
+      finish(null, failure);
+    });
+
+    unawaited(
+      _runResolveTiers(
+        videoId,
+        pipedInstances: pipedInstances,
+        lowQuality: lowQuality,
+        run: run,
+        elapsed: sw,
+        maxQuestions: mode == 'play'
+            ? maxVisionOsQuestionsPlay
+            : maxVisionOsQuestionsPreResolve,
+      ).then(
+        (result) => finish(result.stream, result.failure),
+        onError: (Object _) => finish(
+          null,
+          run.primaryFailure ??
+              (run.sawRefusal ? StreamFailure.refused : null),
+        ),
+      ),
     );
 
-    // Tier 1: audio-only from each youtube_explode client in turn.
-    final videoFallback = <(ResolvedAudioStream, int)>[];
-    for (final client in streamClients) {
-      if (resolved != null) break;
-      final clientLabel =
-          client.payload['context']?['client']?['clientName']?.toString() ??
-              'client';
-      try {
-        final manifest = await _fetchManifest(videoId, client);
-        final ua = clientUserAgent(client);
-        final hdrs = <String, String>{'User-Agent': ?ua};
-        if (allowVideoFallback) {
+    return completer.future;
+  }
+
+  Future<({ResolvedAudioStream? stream, StreamFailure? failure})>
+      _runResolveTiers(
+    String videoId, {
+    required List<String> pipedInstances,
+    required bool lowQuality,
+    required _LookupRunState run,
+    required Stopwatch elapsed,
+    required int maxQuestions,
+  }) async {
+    final hasOptionalSources = allowVideoFallback || pipedInstances.isNotEmpty;
+    final rotationBudget = hasOptionalSources
+        ? Duration(microseconds: _lookupLimit.inMicroseconds ~/ 2)
+        : null;
+    final vision = await _resolveViaVisionOs(
+      videoId,
+      lowQuality: lowQuality,
+      run: run,
+      elapsed: elapsed,
+      rotationBudget: rotationBudget,
+      maxQuestions: maxQuestions,
+    );
+    var resolved = vision.stream;
+    final failure = vision.failure;
+    if (resolved == null && failure != null) {
+      run.primaryFailure = failure;
+    }
+
+    // Optional tier: youtube_explode ANDROID, only when Video Fallback is on.
+    if (resolved == null && allowVideoFallback && !run.expired) {
+      final videoFallback = <(ResolvedAudioStream, int)>[];
+      for (final client in streamClients) {
+        if (resolved != null || run.expired) break;
+        final clientLabel =
+            client.payload['context']?['client']?['clientName']?.toString() ??
+                'client';
+        try {
+          final manifest = await _fetchManifest(videoId, client);
+          if (run.expired) break;
+          final ua = clientUserAgent(client);
+          final hdrs = <String, String>{'User-Agent': ?ua};
           final muxed = manifest.muxed.toList()
             ..sort((a, b) => a.size.totalBytes.compareTo(b.size.totalBytes));
           for (final s in muxed) {
@@ -778,145 +925,93 @@ class InnerTubeService {
               s.size.totalBytes,
             ));
           }
-        }
-        final candidates =
-            orderManifestCandidates(manifest, lowQuality: lowQuality);
-        if (candidates.isEmpty) {
-          logEvent(
-            'resolve',
-            'tier=ytExplode($clientLabel) vid=$videoId fail=noFormats '
-                'muxed=${manifest.muxed.length}',
-          );
-        } else {
-          final probes = <String>[];
-          for (final s in candidates) {
-            final candidate = ResolvedAudioStream(
-              url: s.url.toString(),
-              headers: hdrs,
-              lowQuality: lowQuality,
-            );
-            final reach = await _probeStreamFullness(
-              candidate,
-              knownLength: s.size.totalBytes,
-            );
-            if (reach == 2) {
-              logEvent(
-                'resolve',
-                'tier=ytExplode($clientLabel) vid=$videoId ok '
-                    'itag=${s.tag} bitrate=${s.bitrate.bitsPerSecond} '
-                    'size=${s.size.totalBytes}',
-              );
-              resolved = candidate;
-              break;
-            }
-            probes.add('${s.tag}:$reach');
-          }
-          if (resolved == null) {
+          final candidates =
+              orderManifestCandidates(manifest, lowQuality: lowQuality);
+          if (candidates.isEmpty) {
             logEvent(
               'resolve',
-              'tier=ytExplode($clientLabel) vid=$videoId fail=probe '
-                  'probes=${probes.join(',')}',
+              'tier=ytExplode($clientLabel) vid=$videoId fail=noFormats '
+                  'muxed=${manifest.muxed.length}',
             );
+          } else {
+            final probes = <String>[];
+            for (final s in candidates) {
+              if (run.expired) break;
+              final candidate = ResolvedAudioStream(
+                url: s.url.toString(),
+                headers: hdrs,
+                lowQuality: lowQuality,
+              );
+              final reach = await _probeStreamFullness(
+                candidate,
+                knownLength: s.size.totalBytes,
+                shouldStop: () => run.expired,
+              );
+              if (reach == 2) {
+                logEvent(
+                  'resolve',
+                  'tier=ytExplode($clientLabel) vid=$videoId ok '
+                      'itag=${s.tag} bitrate=${s.bitrate.bitsPerSecond} '
+                      'size=${s.size.totalBytes}',
+                );
+                resolved = candidate;
+                break;
+              }
+              probes.add('${s.tag}:$reach');
+            }
+            if (resolved == null && !run.expired) {
+              logEvent(
+                'resolve',
+                'tier=ytExplode($clientLabel) vid=$videoId fail=probe '
+                    'probes=${probes.join(',')}',
+              );
+            }
+          }
+        } catch (e) {
+          logEvent(
+            'resolve',
+            'tier=ytExplode($clientLabel) vid=$videoId fail=exception '
+                'type=${e.runtimeType}',
+          );
+        }
+      }
+
+      if (resolved == null && videoFallback.isNotEmpty && !run.expired) {
+        final probes = <String>[];
+        for (final (candidate, size) in videoFallback) {
+          if (resolved != null || run.expired) break;
+          final reach = await _probeStreamFullness(
+            candidate,
+            knownLength: size,
+            shouldStop: () => run.expired,
+          );
+          final itag =
+              Uri.tryParse(candidate.url)?.queryParameters['itag'] ?? '-';
+          if (reach == 2) {
+            logEvent(
+              'resolve',
+              'tier=videoFallback vid=$videoId ok itag=$itag size=$size '
+                  '${describeStreamUrl(candidate.url)}',
+            );
+            resolved = candidate;
+          } else {
+            probes.add('$itag:$reach');
           }
         }
-      } catch (e) {
-        logEvent(
-          'resolve',
-          'tier=ytExplode($clientLabel) vid=$videoId fail=exception '
-              'type=${e.runtimeType}',
-        );
-      }
-      if (resolved != null) break;
-    }
-
-    // Opt-in only ([allowVideoFallback]): the muxed file carries video the
-    // player discards, so it is never used unless the user asked for it.
-    if (resolved == null && videoFallback.isNotEmpty) {
-      final probes = <String>[];
-      for (final (candidate, size) in videoFallback) {
-        if (resolved != null) break;
-        final reach = await _probeStreamFullness(candidate, knownLength: size);
-        final itag = Uri.tryParse(candidate.url)?.queryParameters['itag'] ?? '-';
-        if (reach == 2) {
+        if (resolved == null && !run.expired) {
           logEvent(
             'resolve',
-            'tier=videoFallback vid=$videoId ok itag=$itag size=$size '
-                '${describeStreamUrl(candidate.url)}',
-          );
-          resolved = candidate;
-        } else {
-          probes.add('$itag:$reach');
-        }
-      }
-      if (resolved == null) {
-        logEvent(
-          'resolve',
-          'tier=videoFallback vid=$videoId fail=probe probes=${probes.join(',')}',
-        );
-      }
-    }
-
-    // Tier 2: InnerTube IOS (only if Tier 1 failed, using cached PoToken if already minted)
-    if (resolved == null) {
-      final cachedPot = _poTokenResolver.currentToken;
-      resolved = await _resolveViaInnerTubeIos(
-        videoId,
-        poToken: cachedPot?.poToken,
-        lowQuality: lowQuality,
-        tier: 'ios',
-      );
-    }
-
-    // Tier 3: mint a fresh PoToken via WebView. Ahead of Piped because most
-    // tier 1 audio-only URLs are capped without a token, and each dead Piped
-    // instance costs a full request timeout.
-    if (resolved == null && allowPoTokenMint) {
-      final minted = await _poTokenResolver.ensurePoToken(
-        seedVideoId: videoId,
-        forceRefresh: true,
-      );
-      logEvent(
-        'resolve',
-        'tier=poTokenMint vid=$videoId minted=${minted != null} '
-            'hasDirect=${minted?.directAudioUrl != null}',
-      );
-      if (minted?.visitorData != null && minted!.visitorData!.isNotEmpty) {
-        _visitorData = minted.visitorData;
-      }
-      if (minted != null &&
-          minted.seedVideoId == videoId &&
-          minted.directAudioUrl != null) {
-        final candidate = ResolvedAudioStream(
-          url: minted.directAudioUrl!,
-          headers: {'User-Agent': minted.userAgent},
-          lowQuality: lowQuality,
-        );
-        final reach = await _probeStreamFullness(candidate);
-        if (reach == 2) {
-          logEvent(
-            'resolve',
-            'tier=poTokenDirect vid=$videoId ok '
-                '${describeStreamUrl(candidate.url)}',
-          );
-          resolved = candidate;
-        } else {
-          logEvent(
-            'resolve',
-            'tier=poTokenDirect vid=$videoId fail=probe reach=$reach',
+            'tier=videoFallback vid=$videoId fail=probe '
+                'probes=${probes.join(',')}',
           );
         }
       }
-      resolved ??= await _resolveViaInnerTubeIos(
-        videoId,
-        poToken: minted?.poToken,
-        lowQuality: lowQuality,
-        tier: 'poToken-ios',
-      );
     }
 
-    // Tier 4: Configurable Piped instances
-    if (resolved == null) {
+    // Optional tier: user-configured Piped instances.
+    if (resolved == null && !run.expired) {
       for (final base in pipedInstances) {
+        if (run.expired) break;
         final cleanBase = base.endsWith('/')
             ? base.substring(0, base.length - 1)
             : base;
@@ -927,6 +1022,7 @@ class InnerTubeService {
         try {
           final res =
               await _dio.get<Map<String, dynamic>>('$cleanBase/streams/$videoId');
+          if (run.expired) break;
           final streams = res.data?['audioStreams'] as List<dynamic>?;
           if (streams != null && streams.isNotEmpty) {
             final ordered = orderAudioCandidates<dynamic>(
@@ -935,12 +1031,19 @@ class InnerTubeService {
               lowQuality: lowQuality,
             );
             for (final item in ordered) {
+              if (run.expired) break;
               final url = item['url'] as String?;
               if (url == null || url.isEmpty) continue;
               final candidate =
                   ResolvedAudioStream(url: url, lowQuality: lowQuality);
-              final length = int.tryParse(item['contentLength']?.toString() ?? '');
-              if (await _probeStreamFullness(candidate, knownLength: length) == 2) {
+              final length =
+                  int.tryParse(item['contentLength']?.toString() ?? '');
+              if (await _probeStreamFullness(
+                    candidate,
+                    knownLength: length,
+                    shouldStop: () => run.expired,
+                  ) ==
+                  2) {
                 final itag = item['itag'] ?? '-';
                 final bitrate = ((item['bitrate'] as num?) ?? 0).toInt();
                 final size = length ?? -1;
@@ -954,11 +1057,13 @@ class InnerTubeService {
               }
             }
             if (resolved != null) break;
-            logEvent(
-              'resolve',
-              'tier=piped($host) vid=$videoId fail=unreachable '
-                  'tried=${ordered.length}',
-            );
+            if (!run.expired) {
+              logEvent(
+                'resolve',
+                'tier=piped($host) vid=$videoId fail=unreachable '
+                    'tried=${ordered.length}',
+              );
+            }
           } else {
             logEvent('resolve', 'tier=piped($host) vid=$videoId fail=noFormats');
           }
@@ -972,40 +1077,25 @@ class InnerTubeService {
       }
     }
 
-    final now = DateTime.now();
-    if (resolved != null) {
-      _failedAt.remove(videoId);
-      _streamCache[key] = _CachedStream(
-        resolved,
-        now.add(const Duration(hours: 4)),
-      );
-    } else {
-      _failedAt
-        ..removeWhere((_, t) => now.difference(t) > _failureMemory)
-        ..[videoId] = now;
-    }
-    logEvent(
-      'resolve',
-      'done vid=$videoId quality=$quality mode=$mode '
-          'ok=${resolved != null} ms=${sw.elapsedMilliseconds}',
-    );
-    return resolved;
+    return (stream: resolved, failure: resolved != null ? null : failure);
   }
 
   Future<int> _probeStreamFullness(
     ResolvedAudioStream stream, {
     int? knownLength,
+    bool Function()? shouldStop,
   }) =>
       probeStreamFullness(
         _dio,
         stream.url,
         stream.headers,
         knownLength: knownLength,
+        shouldStop: shouldStop,
       );
 
   /// Pre-warms the stream URL cache for seamless iOS background transitions.
-  /// Stays cheap: skips IDs that failed in the last 10 minutes and never
-  /// mints a PoToken via WebView.
+  /// Skips IDs that failed as unavailable or unknown in the last 10 minutes
+  /// and finishes within [lookupLimit].
   Future<void> preResolve(
     String videoId, {
     List<String> pipedInstances = AppConstants.defaultPipedInstances,
@@ -1026,7 +1116,7 @@ class InnerTubeService {
       pipedInstances: pipedInstances,
       forceRefresh: false,
       lowQuality: lowQuality,
-      allowPoTokenMint: false,
+      mode: 'preResolve',
     );
   }
 
@@ -1127,173 +1217,582 @@ class InnerTubeService {
     }
   }
 
-  /// Tier 0: VISIONOS audio-only. One request, no PO Token, no watch page.
-  Future<ResolvedAudioStream?> _resolveViaVisionOs(
-    String videoId, {
-    required bool lowQuality,
-  }) async {
+  Future<void> _ensurePlayerVisitorLoaded() {
+    if (_playerVisitorLoaded) return Future<void>.value();
+    return _playerVisitorLoadFuture ??= _loadSavedPlayerVisitor();
+  }
+
+  Future<void> _loadSavedPlayerVisitor() async {
     try {
-      final (formats, visitorData) = await fetchVisionOsAudioFormats(
-        _dio,
-        videoId,
-        visitorData: _playerVisitorData,
-      );
-      if (visitorData != null) _playerVisitorData = visitorData;
-      if (formats.isEmpty) {
-        logEvent('resolve', 'tier=visionos vid=$videoId fail=noFormats');
-        return null;
+      final loaded = await _loadPlayerVisitor?.call();
+      final cleaned = loaded?.trim();
+      if (cleaned != null && cleaned.isNotEmpty) {
+        _savedPlayerVisitorData = cleaned;
+        _playerVisitorData ??= cleaned;
       }
-      final ordered = orderAudioCandidates<dynamic>(
-        audioOnly: formats,
-        bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
-        isMp4: (f) => ((f['mimeType'] as String?) ?? '').startsWith('audio/mp4'),
-        lowQuality: lowQuality,
-      );
-      if (ordered.isEmpty) {
-        logEvent(
-          'resolve',
-          'tier=visionos vid=$videoId fail=noMatchingFormats '
-              'total=${formats.length}',
-        );
-        return null;
+    } catch (_) {
+      // A storage error must never break a lookup.
+    } finally {
+      _playerVisitorLoaded = true;
+      _playerVisitorLoadFuture = null;
+    }
+  }
+
+  Future<void> _persistPlayerVisitor(String? visitorData) async {
+    if (visitorData == _savedPlayerVisitorData) return;
+    _savedPlayerVisitorData = visitorData;
+    try {
+      await _savePlayerVisitor?.call(visitorData);
+    } catch (_) {}
+  }
+
+  static StreamFailure? _failureForNetworkError(Object error) {
+    if (error is TimeoutException) return StreamFailure.timedOut;
+    if (error is SocketException ||
+        error is HttpException ||
+        error is TlsException) {
+      return StreamFailure.noConnection;
+    }
+    if (error is DioException) {
+      switch (error.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.transformTimeout:
+        case DioExceptionType.cancel:
+          return StreamFailure.timedOut;
+        case DioExceptionType.connectionError:
+        case DioExceptionType.badCertificate:
+          return StreamFailure.noConnection;
+        case DioExceptionType.badResponse:
+          return null;
+        case DioExceptionType.unknown:
+          if (error.response != null) return null;
+          if (error.error is TimeoutException) return StreamFailure.timedOut;
+          return StreamFailure.noConnection;
       }
-      final probes = <String>[];
-      for (final fmt in ordered) {
-        final candidate = ResolvedAudioStream(
-          url: fmt['url'] as String,
-          headers: const {'User-Agent': visionOsUserAgent},
-          lowQuality: lowQuality,
-        );
-        final clen = int.tryParse(fmt['contentLength']?.toString() ?? '');
-        final itag = fmt['itag'] ?? '-';
-        final reach = await _probeStreamFullness(candidate, knownLength: clen);
-        if (reach == 2) {
-          final bitrate = ((fmt['bitrate'] as num?) ?? 0).toInt();
-          logEvent(
-            'resolve',
-            'tier=visionos vid=$videoId ok itag=$itag bitrate=$bitrate '
-                'size=${clen ?? -1}',
-          );
-          return candidate;
-        }
-        probes.add('$itag:$reach');
-      }
-      logEvent(
-        'resolve',
-        'tier=visionos vid=$videoId fail=probe probes=${probes.join(',')}',
-      );
-    } catch (e) {
-      logEvent(
-        'resolve',
-        'tier=visionos vid=$videoId fail=exception type=${e.runtimeType}',
-      );
     }
     return null;
   }
 
-  Future<ResolvedAudioStream?> _resolveViaInnerTubeIos(
+  static String _describeError(Object error) {
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      return 'type=${error.type.name}${status != null ? ' status=$status' : ''}';
+    }
+    return 'type=${error.runtimeType}';
+  }
+
+  Future<void> _recordGoodVisitor(String? usedId, String videoId) async {
+    if (usedId == null || usedId.isEmpty) return;
+    _playerVisitorData = usedId;
+    _provenVisitorId = usedId;
+    _provenVisitorVideoId = videoId;
+    await _persistPlayerVisitor(usedId);
+  }
+
+  Future<VisionOsAttempt> _runPlayerAttempt(
+    PlayerRoute route,
     String videoId, {
-    String? poToken,
+    required String? visitorData,
     required bool lowQuality,
-    String tier = 'ios',
+    required _LookupRunState run,
+    bool probeAllCandidates = false,
   }) async {
-    final hasPot = poToken != null && poToken.isNotEmpty;
-    const iosUa =
-        'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '${AppConstants.ytPlayerBaseUrl}/player',
-        options: Options(
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': iosUa,
-            'X-YouTube-Client-Name': '5',
-            'X-YouTube-Client-Version': '20.10.4',
-            'X-Goog-Visitor-Id': ?_visitorData,
-          },
-        ),
-        data: {
-          'context': {
-            'client': {
-              'clientName': 'IOS',
-              'clientVersion': '20.10.4',
-              'deviceModel': 'iPhone16,2',
-              'osName': 'iPhone',
-              'osVersion': '18.3.2.22D82',
-              'visitorData': ?_visitorData,
-              'hl': 'en',
-            },
-          },
-          if (poToken != null && poToken.isNotEmpty)
-            'serviceIntegrityDimensions': {'poToken': poToken},
-          'videoId': videoId,
-          'contentCheckOk': true,
-          'racyCheckOk': true,
-        },
-      );
-
-      final adaptive =
-          (res.data?['streamingData']?['adaptiveFormats'] as List<dynamic>?) ?? [];
-
-      final audioFormats = adaptive.where((f) {
-        final mime = (f['mimeType'] as String?) ?? '';
-        final url = f['url'] as String?;
-        return mime.startsWith('audio/') && url != null && url.isNotEmpty;
-      });
-
-      final ordered = orderAudioCandidates<dynamic>(
-        audioOnly: audioFormats,
-        bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
-        lowQuality: lowQuality,
-      );
-      if (ordered.isEmpty) {
-        logEvent(
-          'resolve',
-          'tier=$tier vid=$videoId hasPot=$hasPot fail=noFormats',
-        );
-        return null;
+    var retriedDeadConnection = false;
+    while (true) {
+      var retryOnRenewed = false;
+      try {
+        return await route.use((
+          dio, {
+          required bool reused,
+          required void Function() markAnswered,
+          required void Function() renewThis,
+        }) async {
+          try {
+            final result = await probeVisionOsAttempt(
+              dio,
+              videoId,
+              probeDio: _dio,
+              visitorData: visitorData,
+              lowQuality: lowQuality,
+              probeAllCandidates: probeAllCandidates,
+              shouldStop: () => run.expired,
+            );
+            markAnswered();
+            if (result.outcome == VisionOsOutcome.addressRefused &&
+                !run.expired) {
+              renewThis();
+            }
+            return result;
+          } on StreamProbeNetworkException {
+            // The player endpoint answered; only the stream URL probe failed.
+            markAnswered();
+            rethrow;
+          } catch (e) {
+            if (e is DioException && e.type == DioExceptionType.badResponse) {
+              markAnswered();
+              rethrow;
+            }
+            if (reused &&
+                !retriedDeadConnection &&
+                !run.expired &&
+                _failureForNetworkError(e) != null) {
+              retriedDeadConnection = true;
+              retryOnRenewed = true;
+              renewThis();
+              logEvent(
+                'resolve',
+                'tier=visionos vid=$videoId net=${route.name} '
+                    'retry=deadConnection ${_describeError(e)}',
+              );
+            }
+            rethrow;
+          }
+        });
+      } catch (_) {
+        if (retryOnRenewed && !run.expired) continue;
+        rethrow;
       }
-      final probes = <String>[];
-      for (final fmt in ordered) {
-        final rawUrl = fmt['url'] as String;
-        final finalUrl = (poToken != null &&
-                poToken.isNotEmpty &&
-                !rawUrl.contains('pot='))
-            ? '$rawUrl&pot=${Uri.encodeQueryComponent(poToken)}'
-            : rawUrl;
-        final clen = int.tryParse(fmt['contentLength']?.toString() ?? '');
-        final itag = fmt['itag'] ?? '-';
-        final candidate = ResolvedAudioStream(
-          url: finalUrl,
-          headers: const {'User-Agent': iosUa},
+    }
+  }
+
+  bool _isRouteCooledDown(PlayerRoute route, DateTime now) {
+    final until = _routeCooldownUntil[route];
+    if (until == null) return false;
+    if (!now.isBefore(until)) {
+      _routeCooldownUntil.remove(route);
+      return false;
+    }
+    return true;
+  }
+
+  void _markRouteTimedOut(PlayerRoute route) {
+    _routeCooldownUntil[route] =
+        DateTime.now().add(_routeUnreachableCooldown);
+  }
+
+  /// Checks whether a kept id that already delivered [checkVid] still works on
+  /// it. Repeats on address refusal (at most three tries total, each counting
+  /// as a question). Returns `unavailable` when the check succeeds (this song
+  /// is broken), a failure when the lookup must stop, or `null` to rotate.
+  Future<({StreamFailure? failure, int routeIdx})> _checkKeptVisitor({
+    required List<PlayerRoute> usableRoutes,
+    required List<PlayerRoute> fallbackRoutes,
+    required int routeIdx,
+    required bool Function() takeQuestion,
+    required String videoId,
+    required String checkVid,
+    required String visitorId,
+    required bool lowQuality,
+    required _LookupRunState run,
+    required Stopwatch elapsed,
+    required Duration? rotationBudget,
+  }) async {
+    var idx = routeIdx;
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      if (run.expired || usableRoutes.isEmpty) {
+        return (failure: null, routeIdx: idx);
+      }
+      if (rotationBudget != null && elapsed.elapsed >= rotationBudget) {
+        return (failure: null, routeIdx: idx);
+      }
+      if (!takeQuestion()) {
+        return (failure: null, routeIdx: idx);
+      }
+      idx = idx % usableRoutes.length;
+      final route = usableRoutes[idx];
+      try {
+        final check = await _runPlayerAttempt(
+          route,
+          checkVid,
+          visitorData: visitorId,
           lowQuality: lowQuality,
+          run: run,
         );
-        final reach = await _probeStreamFullness(candidate, knownLength: clen);
-        if (reach == 2) {
-          final bitrate = ((fmt['bitrate'] as num?) ?? 0).toInt();
+        if (check.outcome == VisionOsOutcome.ok) {
+          _routeCooldownUntil.remove(route);
+          _preferredRoute = route;
           logEvent(
             'resolve',
-            'tier=$tier vid=$videoId hasPot=$hasPot ok '
-                'itag=$itag bitrate=$bitrate size=${clen ?? -1}',
+            'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+                'id=kept ok ${check.detail}',
           );
-          return candidate;
+          return (failure: StreamFailure.unavailable, routeIdx: idx);
         }
-        probes.add('$itag:$reach');
+        if (check.outcome == VisionOsOutcome.addressRefused) {
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+                'id=kept fail=address ${check.detail}',
+          );
+          if (usableRoutes.length > 1) {
+            idx = (idx + 1) % usableRoutes.length;
+          }
+          continue;
+        }
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+              'id=kept fail=${check.outcome.name} ${check.detail}',
+        );
+        if (_provenVisitorId == visitorId) {
+          _provenVisitorId = null;
+          _provenVisitorVideoId = null;
+        }
+        return (failure: null, routeIdx: idx);
+      } on StreamProbeNetworkException catch (e) {
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+              'id=kept fail=exception ${_describeError(e.cause)}',
+        );
+        return (
+          failure: _failureForNetworkError(e.cause) ?? StreamFailure.noConnection,
+          routeIdx: idx,
+        );
+      } catch (e) {
+        final netFailure = _failureForNetworkError(e);
+        if (netFailure != null) {
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+                'id=kept fail=unreachable ${_describeError(e)}',
+          );
+          if (netFailure == StreamFailure.timedOut) {
+            _markRouteTimedOut(route);
+          }
+          usableRoutes.removeAt(idx);
+          if (usableRoutes.isEmpty && fallbackRoutes.isNotEmpty) {
+            usableRoutes.addAll(fallbackRoutes);
+            fallbackRoutes.clear();
+            idx = 0;
+          }
+          if (usableRoutes.isEmpty) {
+            return (failure: netFailure, routeIdx: 0);
+          }
+          idx = idx % usableRoutes.length;
+          _preferredRoute = usableRoutes[idx];
+          continue;
+        }
+        if (e is DioException && e.type == DioExceptionType.badResponse) {
+          final status = e.response?.statusCode;
+          final is4xx = status != null && status >= 400 && status < 500;
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+                'id=kept fail=${is4xx ? 'refused' : 'exception'} ${_describeError(e)}',
+          );
+          if (is4xx) {
+            if (_provenVisitorId == visitorId) {
+              _provenVisitorId = null;
+              _provenVisitorVideoId = null;
+            }
+            return (failure: null, routeIdx: idx);
+          }
+          return (failure: StreamFailure.refused, routeIdx: idx);
+        }
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId check vid=$checkVid net=${route.name} '
+              'id=kept fail=exception ${_describeError(e)}',
+        );
+        return (failure: StreamFailure.refused, routeIdx: idx);
       }
-      logEvent(
-        'resolve',
-        'tier=$tier vid=$videoId hasPot=$hasPot fail=probe '
-            'probes=${probes.join(',')}',
-      );
-      return null;
-    } catch (e) {
-      logEvent(
-        'resolve',
-        'tier=$tier vid=$videoId hasPot=$hasPot fail=exception '
-            'type=${e.runtimeType}',
-      );
-      return null;
     }
+    return (failure: null, routeIdx: idx);
+  }
+
+  /// Primary tier: VISIONOS audio-only over IPv6-first / IPv4 routes, renewing
+  /// turned-away connections and rotating visitor ids when an id is refused.
+  Future<({ResolvedAudioStream? stream, StreamFailure? failure})>
+      _resolveViaVisionOs(
+    String videoId, {
+    required bool lowQuality,
+    required _LookupRunState run,
+    required Stopwatch elapsed,
+    required Duration? rotationBudget,
+    required int maxQuestions,
+  }) async {
+    await _ensurePlayerVisitorLoaded();
+    if (_playerRoutes.isEmpty) {
+      return (stream: null, failure: StreamFailure.noConnection);
+    }
+    final now = DateTime.now();
+    final healthyRoutes = <PlayerRoute>[];
+    final fallbackRoutes = <PlayerRoute>[];
+    for (final route in _playerRoutes) {
+      if (_isRouteCooledDown(route, now)) {
+        fallbackRoutes.add(route);
+      } else {
+        healthyRoutes.add(route);
+      }
+    }
+    final usableRoutes = healthyRoutes.isNotEmpty
+        ? healthyRoutes
+        : List<PlayerRoute>.of(_playerRoutes);
+    if (healthyRoutes.isEmpty) {
+      fallbackRoutes.clear();
+    }
+    var routeIdx = _preferredRoute != null
+        ? usableRoutes.indexOf(_preferredRoute!)
+        : 0;
+    if (routeIdx < 0) routeIdx = 0;
+
+    final refusedIds = <String>{};
+    String? activeId;
+    var activeIdIsKept = false;
+    var addressRefusedStreak = 0;
+    var secondOpinionOnly = false;
+    StreamFailure? lastRouteFailure;
+    var questionsUsed = 0;
+
+    bool takeQuestion() {
+      if (questionsUsed >= maxQuestions) return false;
+      questionsUsed++;
+      return true;
+    }
+
+    while (questionsUsed < maxQuestions) {
+      if (run.expired || usableRoutes.isEmpty) break;
+      final cached = _streamCache[_cacheKey(videoId, lowQuality)];
+      if (cached != null && cached.isValid) {
+        return (stream: cached.stream, failure: null);
+      }
+      if (questionsUsed > 0 &&
+          rotationBudget != null &&
+          elapsed.elapsed >= rotationBudget) {
+        break;
+      }
+      if (!takeQuestion()) break;
+      final question = questionsUsed;
+      routeIdx = routeIdx % usableRoutes.length;
+      final route = usableRoutes[routeIdx];
+
+      if (activeId == null && !secondOpinionOnly) {
+        final current = _playerVisitorData;
+        if (current != null &&
+            current.isNotEmpty &&
+            !refusedIds.contains(current)) {
+          activeId = current;
+          activeIdIsKept = true;
+        }
+      }
+      final candidateId = activeId;
+      final useKept = activeIdIsKept && candidateId != null;
+      final idKind = useKept ? 'kept' : 'new';
+
+      Future<StreamFailure?> handleKeptRefusal() async {
+        final checkVid =
+            candidateId == _provenVisitorId ? _provenVisitorVideoId : null;
+        if (checkVid != null && checkVid != videoId) {
+          final verdict = await _checkKeptVisitor(
+            usableRoutes: usableRoutes,
+            fallbackRoutes: fallbackRoutes,
+            routeIdx: routeIdx,
+            takeQuestion: takeQuestion,
+            videoId: videoId,
+            checkVid: checkVid,
+            visitorId: candidateId!,
+            lowQuality: lowQuality,
+            run: run,
+            elapsed: elapsed,
+            rotationBudget: rotationBudget,
+          );
+          routeIdx = verdict.routeIdx;
+          if (verdict.failure != null) return verdict.failure;
+        }
+        run.sawRefusal = true;
+        return null;
+      }
+
+      try {
+        final result = await _runPlayerAttempt(
+          route,
+          videoId,
+          visitorData: candidateId,
+          lowQuality: lowQuality,
+          probeAllCandidates: question == maxQuestions,
+          run: run,
+        );
+        final usedId = result.visitorData ?? candidateId;
+
+        switch (result.outcome) {
+          case VisionOsOutcome.ok:
+            _routeCooldownUntil.remove(route);
+            _preferredRoute = route;
+            await _recordGoodVisitor(usedId, videoId);
+            logEvent(
+              'resolve',
+              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                  'net=${route.name} id=$idKind ok ${result.detail}',
+            );
+            return (
+              stream: ResolvedAudioStream(
+                url: result.format!['url'] as String,
+                headers: const {'User-Agent': visionOsUserAgent},
+                lowQuality: lowQuality,
+              ),
+              failure: null,
+            );
+
+          case VisionOsOutcome.addressRefused:
+            if (run.expired) break;
+            run.sawRefusal = true;
+            logEvent(
+              'resolve',
+              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                  'net=${route.name} id=$idKind fail=address ${result.detail}',
+            );
+            if (secondOpinionOnly) {
+              return (stream: null, failure: StreamFailure.unavailable);
+            }
+            if (candidateId == null && question > 1) {
+              // A safety-net rotation just minted a new id; reset the streak so
+              // the new id gets three full retries on fresh connections before rotating again.
+              addressRefusedStreak = 0;
+              if (usedId != null && usedId.isNotEmpty) activeId = usedId;
+            } else {
+              addressRefusedStreak++;
+              if (addressRefusedStreak % 3 == 0) {
+                // Safety net: every third turned-away answer in a row also rotates the id.
+                if (usedId != null && usedId.isNotEmpty) refusedIds.add(usedId);
+                activeId = null;
+                activeIdIsKept = false;
+              } else if (usedId != null && usedId.isNotEmpty) {
+                activeId = usedId;
+              }
+            }
+            if (usableRoutes.length > 1) {
+              routeIdx = (routeIdx + 1) % usableRoutes.length;
+            }
+
+          case VisionOsOutcome.refused:
+            if (run.expired) break;
+            addressRefusedStreak = 0;
+            logEvent(
+              'resolve',
+              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                  'net=${route.name} id=$idKind fail=refused ${result.detail}',
+            );
+            if (secondOpinionOnly) {
+              return (stream: null, failure: StreamFailure.unavailable);
+            }
+            if (usedId != null && usedId.isNotEmpty) refusedIds.add(usedId);
+            activeId = null;
+            activeIdIsKept = false;
+            if (useKept) {
+              final stopFailure = await handleKeptRefusal();
+              if (stopFailure != null) {
+                return (stream: null, failure: stopFailure);
+              }
+            } else {
+              run.sawRefusal = true;
+            }
+
+          case VisionOsOutcome.unavailable:
+            addressRefusedStreak = 0;
+            logEvent(
+              'resolve',
+              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                  'net=${route.name} id=$idKind fail=unavailable ${result.detail}',
+            );
+            // A kept id from disk has not delivered a song in this session yet:
+            // ask one new id for a second opinion before blaming the song.
+            if (useKept && candidateId != _provenVisitorId) {
+              refusedIds.add(candidateId);
+              activeId = null;
+              activeIdIsKept = false;
+              secondOpinionOnly = true;
+              continue;
+            }
+            return (stream: null, failure: StreamFailure.unavailable);
+        }
+      } on StreamProbeNetworkException catch (e) {
+        final netFailure =
+            _failureForNetworkError(e.cause) ?? StreamFailure.noConnection;
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+              'net=${route.name} id=$idKind fail=exception '
+              '${_describeError(e.cause)}',
+        );
+        return (stream: null, failure: netFailure);
+      } catch (e) {
+        final netFailure = _failureForNetworkError(e);
+        if (netFailure != null) {
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                'net=${route.name} id=$idKind fail=unreachable '
+                '${_describeError(e)}',
+          );
+          lastRouteFailure = netFailure;
+          if (netFailure == StreamFailure.timedOut) {
+            _markRouteTimedOut(route);
+          }
+          usableRoutes.removeAt(routeIdx);
+          if (usableRoutes.isEmpty && fallbackRoutes.isNotEmpty) {
+            usableRoutes.addAll(fallbackRoutes);
+            fallbackRoutes.clear();
+            routeIdx = 0;
+          }
+          if (usableRoutes.isEmpty) {
+            return (stream: null, failure: netFailure);
+          }
+          routeIdx = routeIdx % usableRoutes.length;
+          _preferredRoute = usableRoutes[routeIdx];
+          continue;
+        }
+        if (e is DioException && e.type == DioExceptionType.badResponse) {
+          final status = e.response?.statusCode;
+          final is4xx = status != null && status >= 400 && status < 500;
+          if (useKept && is4xx) {
+            addressRefusedStreak = 0;
+            logEvent(
+              'resolve',
+              'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                  'net=${route.name} id=kept fail=refused ${_describeError(e)}',
+            );
+            refusedIds.add(candidateId);
+            activeId = null;
+            activeIdIsKept = false;
+            final stopFailure = await handleKeptRefusal();
+            if (stopFailure != null) {
+              return (stream: null, failure: stopFailure);
+            }
+            continue;
+          }
+          logEvent(
+            'resolve',
+            'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+                'net=${route.name} id=$idKind fail=exception ${_describeError(e)}',
+          );
+          return (
+            stream: null,
+            failure: secondOpinionOnly
+                ? StreamFailure.unavailable
+                : StreamFailure.refused,
+          );
+        }
+        logEvent(
+          'resolve',
+          'tier=visionos vid=$videoId attempt=$question/$maxQuestions '
+              'net=${route.name} id=$idKind fail=exception ${_describeError(e)}',
+        );
+        return (
+          stream: null,
+          failure: secondOpinionOnly ? StreamFailure.unavailable : null,
+        );
+      }
+    }
+
+    return (
+      stream: null,
+      failure: secondOpinionOnly
+          ? StreamFailure.unavailable
+          : (run.sawRefusal ? StreamFailure.refused : lastRouteFailure),
+    );
   }
 
   String? _extractFlexColumnText(List<dynamic> columns, int index) {
@@ -1544,5 +2043,12 @@ class InnerTubeService {
     return Duration.zero;
   }
 
-  void dispose() => _yt.close();
+  void dispose() {
+    if (_ownsPlayerRoutes) {
+      for (final route in _playerRoutes) {
+        route.close();
+      }
+    }
+    _yt.close();
+  }
 }

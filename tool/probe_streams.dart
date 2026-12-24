@@ -22,6 +22,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:senritsu/data/services/player_route.dart';
 import 'package:senritsu/data/services/stream_selection.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
@@ -90,69 +91,139 @@ Future<void> main(List<String> args) async {
   var audioOnlyRuns = 0;
   var saverAudioOnlyRuns = 0;
 
-  // Tier 0, the path the app tries first: VISIONOS audio-only, downloaded the
-  // way LocalStreamProxy does for audio URLs (`Range: bytes=0-`).
+  // Primary tier: VISIONOS audio-only over the same IPv6-first / IPv4 routes
+  // as the app (up to 12 questions), downloaded with `Range: bytes=0-`.
+  const maxVisionOsQuestions = 12;
+  final routes = defaultPlayerRoutes();
+  PlayerRoute? preferredRoute;
   final visionRows = <List<String>>[];
   var visionFull = 0;
   String? visitorData;
   for (final (id, _) in ids) {
-    final cells = <String>[id];
+    final cells = <String>[id, '', ''];
+    final idCounts = <int>[];
+    final routeNames = <String>[];
     for (final lowQuality in [false, true]) {
-      try {
-        final (formats, vd) =
-            await fetchVisionOsAudioFormats(dio, id, visitorData: visitorData);
-        visitorData = vd ?? visitorData;
-        final ordered = orderAudioCandidates<dynamic>(
-          audioOnly: formats,
-          bitrateOf: (f) => ((f['bitrate'] as num?) ?? 0).toInt(),
-          isMp4: (f) =>
-              ((f['mimeType'] as String?) ?? '').startsWith('audio/mp4'),
-          lowQuality: lowQuality,
-        );
-        dynamic chosen;
-        for (final f in ordered) {
-          final clen = int.tryParse(f['contentLength']?.toString() ?? '');
-          if (await probeStreamFullness(dio, f['url'] as String,
-                  const {'User-Agent': visionOsUserAgent},
-                  knownLength: clen) ==
-              2) {
-            chosen = f;
+      final usableRoutes = List<PlayerRoute>.of(routes);
+      var routeIdx = preferredRoute != null
+          ? usableRoutes.indexOf(preferredRoute)
+          : 0;
+      if (routeIdx < 0) routeIdx = 0;
+      final refusedIds = <String>{};
+      String? activeId;
+      var addressRefusedStreak = 0;
+      var questions = 0;
+      Map<String, dynamic>? chosen;
+      String? deliveredRoute;
+      String? failureText;
+
+      for (var q = 1; q <= maxVisionOsQuestions; q++) {
+        if (usableRoutes.isEmpty) break;
+        routeIdx = routeIdx % usableRoutes.length;
+        final route = usableRoutes[routeIdx];
+        if (activeId == null &&
+            visitorData != null &&
+            visitorData.isNotEmpty &&
+            !refusedIds.contains(visitorData)) {
+          activeId = visitorData;
+        }
+        final candidateId = activeId;
+        questions++;
+        try {
+          final res = await probeVisionOsAttempt(
+            route.dio,
+            id,
+            probeDio: dio,
+            visitorData: candidateId,
+            lowQuality: lowQuality,
+            probeAllCandidates: q == maxVisionOsQuestions,
+          );
+          final usedId = res.visitorData ?? candidateId;
+          if (res.outcome == VisionOsOutcome.ok) {
+            preferredRoute = route;
+            deliveredRoute = route.name;
+            if (usedId != null && usedId.isNotEmpty) {
+              visitorData = usedId;
+            }
+            chosen = res.format;
             break;
           }
+          if (res.outcome == VisionOsOutcome.addressRefused) {
+            route.renew();
+            addressRefusedStreak++;
+            if (addressRefusedStreak % 3 == 0) {
+              if (usedId != null && usedId.isNotEmpty) refusedIds.add(usedId);
+              activeId = null;
+            } else if (usedId != null && usedId.isNotEmpty) {
+              activeId = usedId;
+            }
+            if (usableRoutes.length > 1) {
+              routeIdx = (routeIdx + 1) % usableRoutes.length;
+            }
+            failureText = 'address (${res.detail})';
+            continue;
+          }
+          if (res.outcome == VisionOsOutcome.refused) {
+            addressRefusedStreak = 0;
+            if (usedId != null && usedId.isNotEmpty) refusedIds.add(usedId);
+            activeId = null;
+            failureText = res.detail;
+            continue;
+          }
+          failureText = 'unavailable (${res.detail})';
+          break;
+        } on StreamProbeNetworkException catch (e) {
+          failureText = _short(e.cause.toString());
+          break;
+        } catch (e) {
+          if (isNetworkError(e)) {
+            usableRoutes.removeAt(routeIdx);
+            failureText = '${route.name} unreachable';
+            continue;
+          }
+          failureText = _short(e.toString());
+          break;
         }
-        if (chosen == null) {
-          cells.add(formats.isEmpty ? 'no audio formats' : 'none passed');
-          continue;
-        }
-        final declared = int.parse(chosen['contentLength'].toString());
-        final label = '${chosen['itag']} '
-            '${((chosen['bitrate'] as num) / 1000).round()}k ${_mb(declared)}';
-        if (!download) {
-          cells.add('$label probe ok');
-          if (!lowQuality) visionFull++;
-          continue;
-        }
-        final dl = await _plainGet(
-          http,
-          Uri.parse(chosen['url'] as String),
-          const {'User-Agent': visionOsUserAgent},
-          range: 'bytes=0-',
-        );
-        final ok = dl.bytes == declared && dl.error == null;
-        if (ok && !lowQuality) visionFull++;
-        cells.add('$label ${ok ? 'FULL' : 'FAIL'} ${dl.status} '
-            '${_secs(dl.elapsed)}s');
-      } catch (e) {
-        cells.add(_short(e.toString()));
       }
+      idCounts.add(questions);
+      routeNames.add(deliveredRoute ?? '-');
+      if (chosen == null) {
+        cells.add(_short(failureText ?? 'failed'));
+        continue;
+      }
+      final declared = int.parse(chosen['contentLength'].toString());
+      final label = '${chosen['itag']} '
+          '${((chosen['bitrate'] as num) / 1000).round()}k ${_mb(declared)}';
+      if (!download) {
+        cells.add('$label probe ok');
+        if (!lowQuality) visionFull++;
+        continue;
+      }
+      final dl = await _plainGet(
+        http,
+        Uri.parse(chosen['url'] as String),
+        const {'User-Agent': visionOsUserAgent},
+        range: 'bytes=0-',
+      );
+      final ok = dl.bytes == declared && dl.error == null;
+      if (ok && !lowQuality) visionFull++;
+      cells.add('$label ${ok ? 'FULL' : 'FAIL'} ${dl.status} '
+          '${_secs(dl.elapsed)}s');
     }
+    cells[1] = routeNames[0] == routeNames[1]
+        ? routeNames[0]
+        : '${routeNames[0]}/${routeNames[1]}';
+    cells[2] = '${idCounts[0]}/${idCounts[1]}';
     visionRows.add(cells);
   }
   stdout.writeln('\nVISIONOS (tier 0):');
-  _printTable(['video', 'normal', 'saver'], visionRows);
+  _printTable(['video', 'route', 'tries', 'normal', 'saver'], visionRows);
   stdout.writeln('full-length audio-only, normal quality: '
       '$visionFull/${ids.length}\n');
   if (args.contains('--visionos-only')) {
+    for (final r in routes) {
+      r.close();
+    }
     dio.close(force: true);
     http.close(force: true);
     yt.close();
@@ -311,6 +382,9 @@ Future<void> main(List<String> args) async {
       'full-length audio-only: normal $audioOnlyRuns, '
       'saver $saverAudioOnlyRuns; $failures with none in tier 1.');
 
+  for (final r in routes) {
+    r.close();
+  }
   yt.close();
   dio.close(force: true);
   http.close(force: true);

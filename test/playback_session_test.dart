@@ -15,6 +15,7 @@ import 'package:senritsu/data/models/theme_settings.dart';
 import 'package:senritsu/data/models/track.dart';
 import 'package:senritsu/data/services/audio_handler.dart';
 import 'package:senritsu/data/services/innertube_service.dart';
+import 'package:senritsu/data/services/local_stream_proxy.dart';
 import 'package:senritsu/data/services/lyrics_service.dart';
 import 'package:senritsu/data/services/spotify_service.dart';
 import 'package:senritsu/data/storage/local_storage.dart';
@@ -165,8 +166,15 @@ class _OpenCall {
   final Track track;
   final Duration startAt;
   final bool play;
+  final bool allowLowQuality;
 
-  _OpenCall(this.kind, this.track, this.startAt, this.play);
+  _OpenCall(
+    this.kind,
+    this.track,
+    this.startAt,
+    this.play, {
+    this.allowLowQuality = false,
+  });
 }
 
 class _FakeAudioHandler implements SenritsuAudioHandler {
@@ -183,6 +191,8 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
   @override
   Future<void> Function()? onPlayIdle;
   @override
+  bool Function()? isLoading;
+  @override
   void Function()? onTrackCompleted;
   @override
   void Function(String error)? onPlaybackError;
@@ -190,24 +200,54 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
   String? lastRawError;
 
   bool cached = false;
+  final Set<String> cachedVideoIds = {};
+  final Set<String> saverCachedVideoIds = {};
+  final Map<String, StreamFailure> proxyFailures = {};
+  bool _playRequested = true;
+  int _intentRev = 0;
   @override
-  bool playRequested = true;
+  bool get playRequested => _playRequested;
+  @override
+  set playRequested(bool value) {
+    _playRequested = value;
+    _intentRev++;
+  }
+
+  @override
+  int get intentRevision => _intentRev;
   int playCalls = 0;
   int pauseCalls = 0;
+  int syncCalls = 0;
+  Future<void> Function(String videoId)? onIsTrackCached;
+  Future<void> Function(Track track)? afterBeforeOpen;
+  Future<void> Function(Duration position)? onSeek;
   final List<Duration> seeks = [];
   final List<_OpenCall> opens = [];
+
+  bool _hasCache(String videoId, {required bool allowLowQuality}) =>
+      cached ||
+      cachedVideoIds.contains(videoId) ||
+      (allowLowQuality && saverCachedVideoIds.contains(videoId));
 
   @override
   Future<bool> playFromCacheIfAvailable(
     Track track, {
     bool allowLowQuality = false,
     Duration startAt = Duration.zero,
-    bool play = true,
     bool Function()? beforeOpen,
   }) async {
-    if (!cached) return false;
+    final vid = track.videoId ?? track.id;
+    if (!_hasCache(vid, allowLowQuality: allowLowQuality)) return false;
     if (beforeOpen != null && !beforeOpen()) return false;
-    opens.add(_OpenCall('cache', track, startAt, play));
+    opens.add(
+      _OpenCall(
+        'cache',
+        track,
+        startAt,
+        playRequested,
+        allowLowQuality: allowLowQuality,
+      ),
+    );
     return true;
   }
 
@@ -218,31 +258,55 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
     Map<String, String> httpHeaders = const {},
     bool lowQuality = false,
     Duration startAt = Duration.zero,
-    bool play = true,
     bool Function()? beforeOpen,
   }) async {
     if (beforeOpen != null && !beforeOpen()) return;
-    opens.add(_OpenCall('stream', track, startAt, play));
+    if (afterBeforeOpen != null) await afterBeforeOpen!(track);
+    opens.add(_OpenCall('stream', track, startAt, playRequested));
+  }
+
+  @override
+  Future<void> pauseForLoad() async {
+    player.state.playing = false;
   }
 
   @override
   Future<void> play() async {
     playCalls++;
+    final pending = onPlayIdle;
+    if (pending != null) {
+      await pending();
+      return;
+    }
+    playRequested = true;
   }
 
   @override
   Future<void> pause() async {
+    playRequested = false;
     pauseCalls++;
   }
 
   @override
   Future<void> seek(Duration position) async {
     seeks.add(position);
+    if (onSeek != null) await onSeek!(position);
   }
 
   @override
-  Future<bool> isTrackCached(String videoId, {bool allowLowQuality = false}) async =>
-      cached;
+  Future<void> syncPlaybackToIntent() async {
+    syncCalls++;
+    player.state.playing = playRequested;
+  }
+
+  @override
+  StreamFailure? streamFailureFor(String videoId) => proxyFailures[videoId];
+
+  @override
+  Future<bool> isTrackCached(String videoId, {bool allowLowQuality = false}) async {
+    if (onIsTrackCached != null) await onIsTrackCached!(videoId);
+    return _hasCache(videoId, allowLowQuality: allowLowQuality);
+  }
 
   @override
   Future<void> dispose() => player.stream.close();
@@ -252,6 +316,8 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
 }
 
 class _FakeInnerTube extends InnerTubeService {
+  _FakeInnerTube({super.lookupLimit});
+
   @override
   Future<List<HomeShelf>> fetchYtMusicHomeShelves() async => [];
 
@@ -260,7 +326,15 @@ class _FakeInnerTube extends InnerTubeService {
 
   ResolvedAudioStream? nextStream;
   Future<ResolvedAudioStream?> Function(String)? resolve;
+  final Map<String, StreamFailure> failures = {};
   int resolveCalls = 0;
+  int preResolveCalls = 0;
+  Future<void> Function(String videoId)? onPreResolve;
+  Future<({List<Track> tracks, String? playlistId, String? continuation})>
+      Function(String videoId)? onFetchRadioPage;
+
+  @override
+  StreamFailure? lookupFailureFor(String videoId) => failures[videoId];
 
   @override
   Future<ResolvedAudioStream?> resolveAudioStream(
@@ -281,15 +355,20 @@ class _FakeInnerTube extends InnerTubeService {
     String? playlistId,
     String? continuation,
     int limit = 40,
-  }) async =>
-      (tracks: const <Track>[], playlistId: null, continuation: null);
+  }) async {
+    if (onFetchRadioPage != null) return onFetchRadioPage!(videoId);
+    return (tracks: const <Track>[], playlistId: null, continuation: null);
+  }
 
   @override
   Future<void> preResolve(
     String videoId, {
     List<String> pipedInstances = const [],
     bool lowQuality = false,
-  }) async {}
+  }) async {
+    preResolveCalls++;
+    if (onPreResolve != null) await onPreResolve!(videoId);
+  }
 }
 
 class _FakeLyrics extends LyricsService {
@@ -307,6 +386,7 @@ class _FakeLyrics extends LyricsService {
 class _CountingSpotify extends SpotifyService {
   int matchCalls = 0;
   UserPlaylist? playlist;
+  Future<Track> Function(Track)? onMatch;
 
   @override
   Future<UserPlaylist?> fetchPublicPlaylist(String playlistId, {String? spDc}) async =>
@@ -318,6 +398,7 @@ class _CountingSpotify extends SpotifyService {
     InnerTubeService innerTube,
   ) async {
     matchCalls++;
+    if (onMatch != null) return onMatch!(spotifyTrack);
     return spotifyTrack;
   }
 }
@@ -346,9 +427,12 @@ Future<void> _seedPrefs(List<Track> queue, SavedPlaybackState saved,
   _FakeLyrics lyrics,
   _CountingSpotify spotify,
   _RecordingStorage storage,
-}) _makeHarness({_RecordingStorage? storage}) {
+}) _makeHarness({
+  _RecordingStorage? storage,
+  Duration lookupLimit = const Duration(seconds: 15),
+}) {
   final handler = _FakeAudioHandler();
-  final innerTube = _FakeInnerTube();
+  final innerTube = _FakeInnerTube(lookupLimit: lookupLimit);
   final lyrics = _FakeLyrics();
   final spotify = _CountingSpotify();
   final store = storage ?? _RecordingStorage();
@@ -1230,6 +1314,829 @@ void main() {
       expect(h.storage.stateWrites, writesAtPause + 1);
       expect(h.storage.queueWrites, queueWritesAfterPlay);
       expect((await h.storage.getPlaybackState())?.positionMs, 7000);
+    });
+  });
+
+  group('Failure messages, advance rules, and pause while loading', () {
+    setUp(() {
+      TestWidgetsFlutterBinding.instance
+          .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+
+    test('playbackFailureMessage formats refused and unavailable texts', () {
+      expect(
+        PlayerController.playbackFailureMessage(StreamFailure.refused),
+        "Couldn't play this track (YouTube refused it, try again or switch networks).",
+      );
+      expect(
+        PlayerController.playbackFailureMessage(StreamFailure.unavailable),
+        "Couldn't play this track (not available on YouTube).",
+      );
+      expect(
+        PlayerController.playbackFailureMessage(StreamFailure.timedOut),
+        "Couldn't play this track (connection timed out).",
+      );
+      expect(
+        PlayerController.playbackFailureMessage(StreamFailure.noConnection),
+        "Couldn't play this track (no connection).",
+      );
+    });
+
+    test('shows lookupFailureFor message and clears play intent on failure',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.innerTube.failures['t0'] = StreamFailure.refused;
+      await h.controller.playTrack(_yt('t0'));
+      final s = h.container.read(playerControllerProvider);
+      expect(
+        s.errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.refused),
+      );
+      expect(h.handler.playRequested, isFalse);
+
+      h.innerTube.failures['t1'] = StreamFailure.unavailable;
+      await h.controller.playTrack(_yt('t1'));
+      expect(
+        h.container.read(playerControllerProvider).errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.unavailable),
+      );
+      expect(h.handler.playRequested, isFalse);
+    });
+
+    test('Spotify match step respects lookupLimit and reports timedOut',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final never = Completer<Track>();
+      final h = _makeHarness(lookupLimit: const Duration(milliseconds: 50));
+      h.spotify.onMatch = (_) => never.future;
+
+      await h.controller.playTrack(_sp('sp:slow'));
+      final s = h.container.read(playerControllerProvider);
+      expect(s.isResolving, isFalse);
+      expect(
+        s.errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.timedOut),
+      );
+      expect(h.handler.playRequested, isFalse);
+    });
+
+    test('connection failure on auto-advance jumps to next cached track (including saver-quality Spotify match)',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'track_video_matches': jsonEncode({'sp:cached': 'vidSpCached'}),
+      });
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.container.read(libraryControllerProvider);
+      await _flush();
+
+      h.handler.cachedVideoIds.add('t0');
+      h.handler.saverCachedVideoIds.add('vidSpCached');
+      h.innerTube.failures['t1'] = StreamFailure.refused;
+
+      final queue = [
+        _yt('t0'),
+        _yt('t1'),
+        _yt('t2'), // uncached — must be skipped without online lookup
+        _sp('sp:cached'), // known match in saver cache
+      ];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await _flush();
+
+      // Only t1 was looked up online; t2 skipped; sp:cached opened from saver file.
+      expect(h.innerTube.resolveCalls, 1);
+      expect(h.spotify.matchCalls, 0);
+      expect(h.handler.opens.map((o) => o.track.id), ['t0', 'sp:cached']);
+      expect(h.handler.opens.last.kind, 'cache');
+      expect(h.handler.opens.last.allowLowQuality, isTrue);
+      expect(h.container.read(playerControllerProvider).currentIndex, 3);
+    });
+
+    test('connection failure without wrap stops on failed song; Repeat All and shuffle look before current',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.add('t0');
+      h.innerTube.failures['t1'] = StreamFailure.noConnection;
+      final queue = [_yt('t0'), _yt('t1'), _yt('t2')];
+
+      // Repeat off, shuffle off: cached t0 is before t1 -> must NOT wrap.
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.container.read(playerControllerProvider).currentIndex, 1);
+      expect(
+        h.container.read(playerControllerProvider).errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.noConnection),
+      );
+      expect(h.handler.opens.map((o) => o.track.id), ['t0']);
+
+      // Repeat All: cached t0 before t1 IS found and opened!
+      h.controller.cycleRepeatMode(); // off -> all
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.container.read(playerControllerProvider).currentIndex, 0);
+      expect(h.handler.opens.last.track.id, 't0');
+      expect(h.container.read(playerControllerProvider).errorMessage, isNull);
+    });
+
+    test('shuffle skips to cached track on connection failure, but stops on unavailable',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.add('t0');
+      h.innerTube.failures['t1'] = StreamFailure.refused;
+      final queue = [_yt('t0'), _yt('t1')];
+
+      h.controller.toggleShuffle();
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      // With 2 tracks in shuffle, completion from t0 always picks t1.
+      h.handler.onTrackCompleted!();
+      await _flush();
+      // t1 refused -> shuffle wraps to cached t0!
+      expect(h.container.read(playerControllerProvider).currentIndex, 0);
+      expect(h.handler.opens.map((o) => o.track.id), ['t0', 't0']);
+
+      // Now make t1 unavailable -> shuffle must stop on t1 (no skip).
+      h.innerTube.failures['t1'] = StreamFailure.unavailable;
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.container.read(playerControllerProvider).currentIndex, 1);
+      expect(
+        h.container.read(playerControllerProvider).errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.unavailable),
+      );
+    });
+
+    test('manual Next never skips ahead on connection or unavailable failure',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.addAll(['t0', 't2']);
+      h.innerTube.failures['t1'] = StreamFailure.refused;
+      final queue = [_yt('t0'), _yt('t1'), _yt('t2')];
+
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      await h.controller.skipToNext();
+      expect(h.container.read(playerControllerProvider).currentIndex, 1);
+      expect(
+        h.container.read(playerControllerProvider).errorMessage,
+        PlayerController.playbackFailureMessage(StreamFailure.refused),
+      );
+      expect(h.handler.opens.map((o) => o.track.id), ['t0']);
+    });
+
+    test('pause while loading opens paused; pause then play during loading opens playing',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      final started = Completer<void>();
+      final finish = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (_) {
+        if (!started.isCompleted) started.complete();
+        return finish.future;
+      };
+
+      final load1 = h.controller.playTrack(_yt('t1'));
+      await started.future;
+      await h.handler.pause();
+      finish.complete(const ResolvedAudioStream(url: 'https://example.test/1'));
+      await load1;
+      expect(h.handler.opens.single.play, isFalse);
+
+      // Pause followed by play while loading still starts playing.
+      final started2 = Completer<void>();
+      final finish2 = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (_) {
+        if (!started2.isCompleted) started2.complete();
+        return finish2.future;
+      };
+      final load2 = h.controller.playTrack(_yt('t2'));
+      await started2.future;
+      await h.handler.pause();
+      await h.handler.play();
+      finish2.complete(const ResolvedAudioStream(url: 'https://example.test/2'));
+      await load2;
+      expect(h.handler.opens.last.play, isTrue);
+    });
+
+    test('pause while loading stops automatic advance when that load fails',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.addAll(['t0', 't2']);
+      final started = Completer<void>();
+      final finish = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (id) {
+        if (id == 't1') {
+          started.complete();
+          return finish.future;
+        }
+        return Future.value(null);
+      };
+      h.innerTube.failures['t1'] = StreamFailure.unavailable;
+
+      final queue = [_yt('t0'), _yt('t1'), _yt('t2')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await started.future;
+      await h.handler.pause();
+      finish.complete(null);
+      await _flush();
+
+      // Must stop on t1 and NOT advance to cached t2.
+      expect(h.container.read(playerControllerProvider).currentIndex, 1);
+      expect(h.handler.opens.map((o) => o.track.id), ['t0']);
+      expect(h.handler.playRequested, isFalse);
+    });
+
+    test('SenritsuAudioHandler.shouldResumeAfterInterruption decision', () {
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: true,
+          loading: false,
+          playRequested: true,
+        ),
+        isTrue,
+      );
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: false,
+          loading: true,
+          playRequested: true,
+        ),
+        isTrue,
+      );
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: false,
+          loading: true,
+          playRequested: false,
+        ),
+        isFalse,
+      );
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: false,
+          loading: false,
+          playRequested: false,
+        ),
+        isFalse,
+      );
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: false,
+          loading: false,
+          playRequested: true,
+        ),
+        isFalse,
+      );
+      expect(
+        SenritsuAudioHandler.shouldResumeAfterInterruption(
+          playing: true,
+          loading: false,
+          playRequested: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('F1: tapping togglePlayPause while resolving keeps play intent true',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      final started = Completer<void>();
+      final finish = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (_) {
+        if (!started.isCompleted) started.complete();
+        return finish.future;
+      };
+
+      final loading = h.controller.playTrack(_yt('t1'));
+      await started.future;
+      await h.controller.togglePlayPause();
+      await h.controller.togglePlayPause();
+      finish.complete(const ResolvedAudioStream(url: 'https://example.test/1'));
+      await loading;
+      expect(h.handler.opens.single.play, isTrue);
+    });
+
+    test('F5: pre-resolved next song that fails before sound advances to saved song, but stops if it already played',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.addAll(['t0', 't2']);
+
+      // Pre-resolve succeeds while online, then retry lookup fails offline.
+      var online = true;
+      h.innerTube.resolve = (id) async {
+        if (online) return ResolvedAudioStream(url: 'https://example.test/$id');
+        h.innerTube.failures[id] = StreamFailure.noConnection;
+        return null;
+      };
+
+      final queue = [_yt('t0'), _yt('t1'), _yt('t2')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      // Reach 65% of 3 min so t1 is pre-resolved.
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 125));
+      await _flush();
+
+      // Connection drops right after t1 opens from the cached URL, before any sound.
+      online = false;
+      h.innerTube.resolve = (id) async {
+        if (id == 't1' && h.innerTube.resolveCalls == 1) {
+          return const ResolvedAudioStream(url: 'https://example.test/t1');
+        }
+        h.innerTube.failures[id] = StreamFailure.noConnection;
+        return null;
+      };
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.container.read(playerControllerProvider).currentIndex, 1);
+
+      h.handler.proxyFailures['t1'] = StreamFailure.noConnection;
+      h.handler.onPlaybackError!('Failed to open');
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await _flush();
+
+      expect(h.container.read(playerControllerProvider).currentIndex, 2);
+      expect(h.handler.opens.last.track.id, 't2');
+      expect(h.handler.opens.last.kind, 'cache');
+
+      // Contrast: once a song has already played (position > 0), failure stops on it.
+      final h2 = _makeHarness();
+      h2.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h2.handler.cachedVideoIds.addAll(['t0', 't2']);
+      h2.innerTube.resolve = (id) async {
+        if (h2.innerTube.resolveCalls == 1) {
+          return ResolvedAudioStream(url: 'https://example.test/$id');
+        }
+        h2.innerTube.failures[id] = StreamFailure.noConnection;
+        return null;
+      };
+      await h2.controller.playTrack(queue.first, contextQueue: queue);
+      h2.handler.onTrackCompleted!();
+      await _flush();
+      h2.handler.player.stream.positionCtrl.add(const Duration(seconds: 10));
+      await _flush();
+      h2.handler.proxyFailures['t1'] = StreamFailure.noConnection;
+      h2.handler.onPlaybackError!('stream broke mid-song');
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await _flush();
+      expect(h2.container.read(playerControllerProvider).currentIndex, 1);
+      expect(h2.container.read(playerControllerProvider).errorMessage, isNotNull);
+    });
+
+    test('F6: removing or moving queue entries during saved-song search does not throw and opens live target',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.addAll(['t0', 'last']);
+      h.innerTube.failures['t1'] = StreamFailure.noConnection;
+
+      var removed = false;
+      h.handler.onIsTrackCached = (vid) async {
+        if (vid == 'u1' && !removed) {
+          removed = true;
+          h.controller.removeFromQueue(2); // shifts 'last' left by 1
+        }
+      };
+
+      final queue = [_yt('t0'), _yt('t1'), _yt('u0'), _yt('u1'), _yt('last')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await _flush();
+
+      expect(removed, isTrue);
+      expect(h.container.read(playerControllerProvider).currentTrack?.id, 'last');
+      expect(h.handler.opens.last.track.id, 'last');
+    });
+
+    test('G1: late position event from previous song while next song is opening is ignored',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.addAll(['t0', 't2']);
+
+      final openEntered = Completer<void>();
+      final finishOpen = Completer<void>();
+      h.handler.afterBeforeOpen = (track) async {
+        if (track.id == 't1') {
+          openEntered.complete();
+          await finishOpen.future;
+        }
+      };
+
+      h.innerTube.resolve = (id) async {
+        if (id == 't1' && h.innerTube.resolveCalls == 1) {
+          return const ResolvedAudioStream(url: 'https://example.test/t1');
+        }
+        h.innerTube.failures[id] = StreamFailure.noConnection;
+        return null;
+      };
+
+      final queue = [_yt('t0'), _yt('t1'), _yt('t2')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.onTrackCompleted!();
+      await openEntered.future;
+
+      // Late position from t0 arrives between beforeOpen() and player.open finishing.
+      h.handler.player.stream.positionCtrl.add(
+        const Duration(minutes: 2, seconds: 52),
+      );
+      await _flush();
+
+      // Must NOT jump progress bar or trigger pre-resolve for t2.
+      expect(h.container.read(playerControllerProvider).position, Duration.zero);
+      expect(h.innerTube.preResolveCalls, 0);
+
+      finishOpen.complete();
+      await _flush();
+
+      // Now t1 fails before any real sound plays -> must still advance to cached t2!
+      h.handler.proxyFailures['t1'] = StreamFailure.noConnection;
+      h.handler.onPlaybackError!('Failed to open');
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      await _flush();
+
+      expect(h.container.read(playerControllerProvider).currentTrack?.id, 't2');
+      expect(h.handler.opens.last.track.id, 't2');
+
+      // Once t2 is open, real position events update progress normally.
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 15));
+      await _flush();
+      expect(
+        h.container.read(playerControllerProvider).position,
+        const Duration(seconds: 15),
+      );
+    });
+
+    test('G2: pause during radio refill or before automatic advance still loads next song paused',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.container.read(dataSaverPolicyProvider).mode = DataSaverMode.off;
+      h.handler.cachedVideoIds.addAll(['t0', 'r1']);
+
+      final refillStarted = Completer<void>();
+      final refillGate = Completer<void>();
+      h.innerTube.onFetchRadioPage = (_) async {
+        if (!refillStarted.isCompleted) refillStarted.complete();
+        await refillGate.future;
+        return (
+          tracks: [
+            _yt('r1', title: 'Radio One'),
+            _yt('r2', title: 'Radio Two'),
+          ],
+          playlistId: 'RD1',
+          continuation: null,
+        );
+      };
+
+      // Single track play enables auto-queue radio; wait for initial fill to stay empty?
+      // Instead, start with explicit queue [t0] then complete with autoQueue enabled.
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      h.handler.onTrackCompleted!();
+      await refillStarted.future;
+
+      // User pauses while radio refill is waiting.
+      await h.handler.pause();
+      refillGate.complete();
+      await _flush();
+
+      // Next song r1 must be selected and opened paused (not stuck on t0).
+      expect(h.container.read(playerControllerProvider).currentTrack?.id, 'r1');
+      expect(h.handler.opens.last.track.id, 'r1');
+      expect(h.handler.opens.last.play, isFalse);
+
+      // Advance starting while playRequested is already false also loads next song paused.
+      final h2 = _makeHarness();
+      h2.handler.cached = true;
+      await h2.controller.playTrack(_yt('a'), contextQueue: [_yt('a'), _yt('b')]);
+      h2.handler.playRequested = false;
+      h2.handler.onTrackCompleted!();
+      await _flush();
+      expect(h2.container.read(playerControllerProvider).currentTrack?.id, 'b');
+      expect(h2.handler.opens.last.track.id, 'b');
+      expect(h2.handler.opens.last.play, isFalse);
+    });
+
+    test('brief-4: look-ahead starts at 50%, repeats on refused while playing, stops on success/unavailable/pause, never overlaps',
+        () async {
+      final originalDelay = PlayerController.preResolveRetryDelay;
+      PlayerController.preResolveRetryDelay = const Duration(milliseconds: 40);
+      addTearDown(() => PlayerController.preResolveRetryDelay = originalDelay);
+
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.add('t0');
+      final firstStarted = Completer<void>();
+      final firstGate = Completer<void>();
+      var attempt = 0;
+      h.innerTube.onPreResolve = (vid) async {
+        attempt++;
+        if (attempt == 1) {
+          h.innerTube.failures[vid] = StreamFailure.refused;
+          firstStarted.complete();
+          await firstGate.future;
+        } else {
+          // Second try succeeds!
+          h.innerTube.failures.remove(vid);
+        }
+      };
+
+      final queue = [_yt('t0'), _yt('t1')];
+      await h.controller.playTrack(queue.first, contextQueue: queue);
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+
+      // Below 50% (89s of 180s): no look-ahead yet.
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 89));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 0);
+
+      // At 50% (90s of 180s): first look-ahead starts!
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 90));
+      await firstStarted.future;
+      expect(h.innerTube.preResolveCalls, 1);
+
+      // Another position tick while in-flight must NOT start a second look-ahead.
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 95));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 1);
+
+      // First try finishes with refused; tick while paused must NOT repeat.
+      firstGate.complete();
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      h.handler.player.state.playing = false;
+      h.handler.player.stream.playingCtrl.add(false);
+      await _flush();
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 100));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 1);
+
+      // Resume playing -> next position tick triggers retry #2, which succeeds!
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 105));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 2);
+
+      // Once found, further position ticks do NOT repeat.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 115));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 2);
+
+      // Unavailable must NOT repeat.
+      final h2 = _makeHarness();
+      h2.handler.cachedVideoIds.add('a');
+      h2.innerTube.failures['b'] = StreamFailure.unavailable;
+      await h2.controller.playTrack(_yt('a'), contextQueue: [_yt('a'), _yt('b')]);
+      h2.handler.player.state.playing = true;
+      h2.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+      h2.handler.player.stream.positionCtrl.add(const Duration(seconds: 95));
+      await _flush();
+      expect(h2.innerTube.preResolveCalls, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      h2.handler.player.stream.positionCtrl.add(const Duration(seconds: 110));
+      await _flush();
+      expect(h2.innerTube.preResolveCalls, 1);
+    });
+
+    test('H4: skipToNext that starts no load restores previous play intent',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cached = true;
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      await h.handler.pause();
+      expect(h.handler.playRequested, isFalse);
+
+      await h.controller.skipToNext();
+      expect(h.handler.playRequested, isFalse);
+    });
+
+    test('H5: isLoading stays true while automatic advance refills radio queue',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cached = true;
+      final started = Completer<void>();
+      final gate = Completer<void>();
+      h.innerTube.onFetchRadioPage = (_) async {
+        if (!started.isCompleted) started.complete();
+        await gate.future;
+        return (
+          tracks: [_yt('r1', title: 'Radio One')],
+          playlistId: 'RD1',
+          continuation: null,
+        );
+      };
+
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      h.handler.onTrackCompleted!();
+      await started.future;
+      expect(h.handler.isLoading?.call(), isTrue);
+
+      gate.complete();
+      await _flush();
+      expect(h.handler.isLoading?.call(), isFalse);
+    });
+
+    test('H6: Repeat One skips look-ahead and other modes cap at 8 per playing song',
+        () async {
+      final orig = PlayerController.preResolveRetryDelay;
+      PlayerController.preResolveRetryDelay = Duration.zero;
+      addTearDown(() => PlayerController.preResolveRetryDelay = orig);
+
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.add('t0');
+      h.innerTube.failures['t1'] = StreamFailure.refused;
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0'), _yt('t1')]);
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+
+      // Repeat One: zero look-aheads.
+      h.controller.cycleRepeatMode();
+      h.controller.cycleRepeatMode();
+      expect(
+        h.container.read(playerControllerProvider).repeatMode,
+        SenritsuRepeatMode.one,
+      );
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 120));
+      await _flush();
+      expect(h.innerTube.preResolveCalls, 0);
+
+      // Repeat Off: capped at 8 look-aheads per song even when every try fails.
+      h.controller.cycleRepeatMode();
+      for (var i = 0; i < 12; i++) {
+        h.handler.player.stream.positionCtrl.add(Duration(seconds: 95 + i * 5));
+        await _flush();
+      }
+      expect(h.innerTube.preResolveCalls, 8);
+    });
+
+    test('H7: switchAudioMatch syncs playback to intent after seekAfterOpen',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.addAll(['t0', 'alt']);
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 40));
+      await _flush();
+
+      final seekStarted = Completer<void>();
+      final seekGate = Completer<void>();
+      h.handler.onSeek = (_) async {
+        if (!seekStarted.isCompleted) seekStarted.complete();
+        await seekGate.future;
+      };
+      // Pause right before seek finishes, then flip intent true during seek.
+      h.handler.playRequested = false;
+      final sw = h.controller.switchAudioMatch(_yt('alt'));
+      await seekStarted.future;
+      await h.handler.pause();
+      await h.handler.play();
+      seekGate.complete();
+      await sw;
+      expect(h.handler.syncCalls, greaterThanOrEqualTo(1));
+      expect(h.handler.player.state.playing, isTrue);
+    });
+
+    test('H8: failed radio refill during look-ahead is retried on later position ticks',
+        () async {
+      final orig = PlayerController.preResolveRetryDelay;
+      PlayerController.preResolveRetryDelay = Duration.zero;
+      addTearDown(() => PlayerController.preResolveRetryDelay = orig);
+
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.add('t0');
+      var refillCalls = 0;
+      h.innerTube.onFetchRadioPage = (_) async {
+        refillCalls++;
+        if (refillCalls == 1) {
+          return (tracks: const <Track>[], playlistId: null, continuation: null);
+        }
+        return (
+          tracks: [_yt('r1', title: 'Radio One')],
+          playlistId: 'RD1',
+          continuation: null,
+        );
+      };
+
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 95));
+      await _flush();
+      expect(refillCalls, 1);
+
+      h.handler.player.stream.positionCtrl.add(const Duration(seconds: 105));
+      await _flush();
+      expect(refillCalls, 2);
+    });
+
+    test('H10: Repeat One does not call play if paused while rewinding to start',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cached = true;
+      await h.controller.playTrack(_yt('t0'), contextQueue: [_yt('t0')]);
+      h.controller.cycleRepeatMode();
+      h.controller.cycleRepeatMode();
+      final seekStarted = Completer<void>();
+      final seekGate = Completer<void>();
+      h.handler.onSeek = (_) async {
+        if (!seekStarted.isCompleted) seekStarted.complete();
+        await seekGate.future;
+      };
+
+      h.handler.onTrackCompleted!();
+      await seekStarted.future;
+      await h.handler.pause();
+      seekGate.complete();
+      await _flush();
+      expect(h.handler.playCalls, 0);
+    });
+
+    test('J1: automatic advance on a superseded stuck load does not block Play on new song',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'theme_settings': '{"dataSaverMode":"off"}',
+      });
+      final h = _makeHarness();
+      h.handler.cachedVideoIds.addAll(['t0', 't2']);
+      final stuckLookup = Completer<ResolvedAudioStream?>();
+      h.innerTube.resolve = (vid) =>
+          vid == 't1' ? stuckLookup.future : Future.value(null);
+
+      final q = [_yt('t0'), _yt('t1'), _yt('t2')];
+      await h.controller.playTrack(q.first, contextQueue: q);
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+
+      // t0 ends -> automatic advance gets stuck resolving t1.
+      h.handler.onTrackCompleted!();
+      await _flush();
+      expect(h.controller.state.currentIndex, 1);
+      expect(h.handler.isLoading?.call(), isTrue);
+
+      // User jumps to saved t2 -> superseded advance must no longer count as loading.
+      await h.controller.jumpToQueueIndex(2);
+      h.handler.player.state.playing = true;
+      h.handler.player.stream.playingCtrl.add(true);
+      await _flush();
+      expect(h.controller.state.currentIndex, 2);
+      expect(h.controller.state.isResolving, isFalse);
+      expect(h.handler.isLoading?.call(), isFalse);
+
+      // Pausing and tapping Play works immediately while old t1 lookup is still stuck.
+      await h.controller.togglePlayPause();
+      h.handler.player.state.playing = false;
+      h.handler.player.stream.playingCtrl.add(false);
+      await _flush();
+      expect(h.handler.pauseCalls, greaterThanOrEqualTo(1));
+      final playsBefore = h.handler.playCalls;
+      await h.controller.togglePlayPause();
+      expect(h.handler.playCalls, playsBefore + 1);
+
+      stuckLookup.complete(null);
+      await _flush();
     });
   });
 }

@@ -90,11 +90,30 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
   @override
   Future<void> Function()? onPlayIdle;
   @override
+  bool Function()? isLoading;
+  @override
   void Function()? onTrackCompleted;
   @override
   void Function(String error)? onPlaybackError;
   @override
   String? lastRawError;
+  bool _playRequested = false;
+  int _intentRev = 0;
+
+  @override
+  bool get playRequested => _playRequested;
+
+  @override
+  int get intentRevision => _intentRev;
+
+  @override
+  set playRequested(bool value) {
+    _playRequested = value;
+    _intentRev++;
+  }
+
+  @override
+  Future<void> syncPlaybackToIntent() async {}
 
   final List<String> openedIds = [];
 
@@ -103,13 +122,15 @@ class _FakeAudioHandler implements SenritsuAudioHandler {
     Track track, {
     bool allowLowQuality = false,
     Duration startAt = Duration.zero,
-    bool play = true,
     bool Function()? beforeOpen,
   }) async {
     if (beforeOpen != null && !beforeOpen()) return false;
     openedIds.add(track.id);
     return true;
   }
+
+  @override
+  Future<void> pauseForLoad() async {}
 
   @override
   Future<bool> isTrackCached(String videoId, {bool allowLowQuality = false}) async =>
